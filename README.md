@@ -2,6 +2,8 @@
 
 A small Windows program that tracks your weekly Claude usage, predicts when it will run out, and has Claude Code chat built in.
 
+![Forecast with the chat box beside it](docs/screenshots/forecast-and-chat.png)
+
 ## Run it
 
 Double-click `ClaudeUsageMonitor.exe`. There is nothing to install. Windows may warn that the publisher is unknown, because the program isn't code-signed: choose **More info**, then **Run anyway**.
@@ -20,6 +22,22 @@ Closing the window keeps the monitor running in the tray, with your weekly perce
 - **Notifications:** usage thresholds, on course to run out, session nearly full, and week reset.
 - **Tray and small meter:** a live percentage in the tray and a small always-on-top window.
 - **Start with Windows:** off until you turn it on in Settings.
+
+## Screenshots
+
+These use the app's demo mode, so all the data is invented.
+
+**Statistics:** usage per day, when you use Claude Code, and splits by model and project.
+
+![Statistics tab](docs/screenshots/statistics.png)
+
+**Light theme:** a week on course to last, with the what-if slider and every usage meter.
+
+![Forecast in the light theme](docs/screenshots/forecast-light.png)
+
+**Small meter:** stays on top of your other windows.
+
+<img src="docs/screenshots/small-meter.png" alt="Small always-on-top meter" width="380">
 
 ## Why monitoring uses none of your usage
 
