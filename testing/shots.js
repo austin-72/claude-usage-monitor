@@ -1,0 +1,57 @@
+// Screenshots of the interface against a running --demo server.
+const { chromium } = require("playwright");
+const [, , url, out, scheme = "dark", name = "over"] = process.argv;
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ viewport: { width: 1320, height: 860 }, colorScheme: scheme });
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  p.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
+  await p.goto(url);
+  await p.waitForSelector(".verdict h1");
+  await p.waitForTimeout(500);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-forecast.png` });
+  console.log("verdict:", await p.textContent(".verdict h1"));
+  console.log("sub:", await p.textContent(".verdict .sub"));
+  const over = await p.evaluate(() => [...document.querySelectorAll(".main, .main *")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX === "visible" && e.clientWidth > 0).slice(0, 5).map((e) => e.tagName + "." + e.className));
+  console.log("overflow:", over);
+  if (await p.$("#whatif")) {
+    await p.$eval("#whatif", (e) => { e.value = 60; e.dispatchEvent(new Event("input", { bubbles: true })); });
+    console.log("whatif:", await p.textContent("#whatif-text"));
+    const box = await (await p.$("#hit")).boundingBox();
+    await p.mouse.move(box.x + box.width * 0.75, box.y + box.height / 2);
+    await p.waitForTimeout(100);
+    await p.screenshot({ path: `${out}/${name}-${scheme}-hover.png` });
+    await p.mouse.move(0, 0);
+    await p.$eval("#whatif", (e) => { e.value = 100; e.dispatchEvent(new Event("input", { bubbles: true })); });
+  }
+  await p.evaluate(() => document.querySelector(".main").scrollTo(0, 9999));
+  await p.waitForTimeout(100);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-forecast-low.png` });
+  await p.click('[data-tab=stats]');
+  await p.waitForTimeout(200);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-stats.png` });
+  await p.evaluate(() => document.querySelector(".main").scrollTo(0, 9999));
+  await p.waitForTimeout(100);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-stats-low.png` });
+  await p.click('[data-tab=settings]');
+  await p.waitForTimeout(200);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-settings.png` });
+  await p.click('[data-tab=forecast]');
+  await p.setViewportSize({ width: 760, height: 620 });
+  await p.waitForTimeout(250);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-narrow.png` });
+  await p.click('[data-tab=chat]');
+  await p.waitForTimeout(150);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-narrow-chat.png` });
+  await p.click('[data-tab=forecast]');
+  await p.setViewportSize({ width: 380, height: 210 });
+  await p.setViewportSize({ width: 760, height: 620 });
+  await p.click("#compact-btn");
+  await p.setViewportSize({ width: 380, height: 210 });
+  await p.waitForTimeout(150);
+  await p.screenshot({ path: `${out}/${name}-${scheme}-mini.png` });
+  console.log("errors:", errors);
+  await b.close();
+})();

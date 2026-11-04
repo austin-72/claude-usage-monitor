@@ -1,0 +1,51 @@
+# Claude Usage Monitor
+
+A small Windows program that tracks your weekly Claude usage, predicts when it will run out, and has Claude Code chat built in.
+
+## Run it
+
+Double-click `ClaudeUsageMonitor.exe`. There is nothing to install. Windows may warn that the publisher is unknown, because the program isn't code-signed: choose **More info**, then **Run anyway**.
+
+You need Claude Code installed and signed in with your Claude account. The window uses Microsoft Edge WebView2, which is built into Windows 11 and most Windows 10 PCs. Without it, the monitor opens in your default browser.
+
+Closing the window keeps the monitor running in the tray, with your weekly percentage on the icon. Use **Quit** in the tray menu or in Settings to stop it.
+
+## Features
+
+- **Forecast:** when usage will run out, or where you'll finish the week, with a likely range. It learns your usual hours, so it doesn't assume you use Claude while you sleep.
+- **What-if slider:** see how using Claude more or less changes the outcome.
+- **Statistics:** points per day, hour-of-week heatmap, split by model, project and conversation, and past weeks. Export to CSV.
+- **Every meter Claude Code reports:** weekly, 5-hour session, per-model weekly limits and extra usage.
+- **Chat:** real Claude Code in any folder, with model, effort and permission choices, Allow/Deny prompts, Stop, slash commands and saved conversations.
+- **Notifications:** usage thresholds, on course to run out, session nearly full, and week reset.
+- **Tray and small meter:** a live percentage in the tray and a small always-on-top window.
+- **Start with Windows:** off until you turn it on in Settings.
+
+## Why monitoring uses none of your usage
+
+Claude Code answers a usage check without involving a model. The monitor starts Claude Code, sends one `get_usage` request, which contains no prompt, and closes it. If that request isn't available, it falls back to Claude Code's `/usage` command.
+
+If Claude Code ever reports model activity or spending during a check, the monitor rejects the reading and pauses checks until you press Refresh.
+
+Only the chat box sends anything to a model, and only when you press Send.
+
+The monitor never reads your Claude sign-in tokens. Statistics read only token counts from Claude Code's history in `%USERPROFILE%\.claude\projects`. Your readings and chats stay in `%LOCALAPPDATA%\ClaudeUsageMonitor`.
+
+## What to expect from the numbers
+
+- Percentages come from Claude Code and include use on claude.ai and other devices.
+- Token, model and project figures only cover Claude Code on this PC. Their split in points is an estimate.
+- The reset time Claude Code reports overrides the Saturday 4 PM schedule. If they differ, Settings says so.
+- `get_usage` is marked experimental by Anthropic and could change. `/usage` is the fallback. If both change, the app shows the last reading and says so.
+
+## Build from source
+
+Requires Go 1.24+ and Python 3 with Pillow.
+
+```
+bash build.sh
+```
+
+Tests: `go test .` Preview with invented data: `ClaudeUsageMonitor.exe --demo=over` (or `safe`, `tight`, `out`, `new`).
+
+Libraries in `third_party/`: go-webview2, go-winloader, and golang.org/x/sys, each under its own license. Fonts: Bricolage Grotesque and Instrument Sans, under the SIL Open Font License.

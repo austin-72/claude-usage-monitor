@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Usage Monitor</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="demo-banner" class="demo-banner" hidden>Demo data. Nothing here is from your account.</div>
+<div class="shell">
+  <main class="main">
+    <header class="topbar">
+      <nav class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" data-tab="forecast" aria-selected="true">Forecast</button>
+        <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
+        <button role="tab" data-tab="chat" class="tab-chat" aria-selected="false">Chat</button>
+        <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+      </nav>
+      <div class="topbar-right">
+        <span id="freshness" class="freshness"></span>
+        <button id="refresh" class="quiet" title="Check usage now. This uses none of your usage.">Refresh</button>
+        <button id="compact-btn" class="quiet" title="Shrink to a small always-on-top meter">Small meter</button>
+      </div>
+    </header>
+    <div id="alert" class="alert" role="status" hidden></div>
+    <section id="tab-forecast" class="panel" role="tabpanel"></section>
+    <section id="tab-stats" class="panel" role="tabpanel" hidden></section>
+    <section id="tab-settings" class="panel" role="tabpanel" hidden></section>
+  </main>
+
+  <aside class="chat" id="chat" aria-label="Chat with Claude Code">
+    <header class="chat-head">
+      <select id="chat-list" aria-label="Conversation"></select>
+      <button id="chat-new" class="quiet">New</button>
+      <button id="chat-delete" class="quiet" title="Delete this conversation from this app">Delete</button>
+    </header>
+    <details class="chat-options" id="chat-options">
+      <summary id="chat-options-summary">Chat settings</summary>
+      <div class="option-grid">
+        <label class="wide">Folder
+          <input id="opt-cwd" list="project-list" spellcheck="false" placeholder="C:\path\to\project">
+          <datalist id="project-list"></datalist>
+        </label>
+        <label>Model
+          <select id="opt-model">
+            <option value="">Your default</option>
+            <option value="fable">Fable</option>
+            <option value="opus">Opus</option>
+            <option value="sonnet">Sonnet</option>
+            <option value="haiku">Haiku</option>
+          </select>
+        </label>
+        <label>Effort
+          <select id="opt-effort">
+            <option value="">Default</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">Extra high</option>
+            <option value="max">Max</option>
+          </select>
+        </label>
+        <label class="wide">When Claude wants to change something
+          <select id="opt-permission">
+            <option value="default">Ask me first</option>
+            <option value="acceptEdits">Allow file edits, ask for the rest</option>
+            <option value="plan">Plan only, change nothing</option>
+            <option value="bypassPermissions">Never ask (Claude can run anything)</option>
+          </select>
+        </label>
+      </div>
+    </details>
+    <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
+    <div class="chat-warn" id="chat-warn" hidden></div>
+    <form class="composer" id="composer">
+      <textarea id="chat-input" rows="2" placeholder="Ask Claude Code" aria-label="Message to Claude Code"></textarea>
+      <div class="composer-row">
+        <span class="composer-note" id="chat-note">Messages use your plan. Monitoring doesn't.</span>
+        <button type="button" id="chat-stop" class="quiet" hidden>Stop</button>
+        <button type="submit" id="chat-send" class="primary">Send</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<div class="mini" id="mini" hidden>
+  <div class="mini-top">
+    <strong id="mini-pct">-</strong>
+    <span id="mini-label">of this week used</span>
+    <button id="mini-expand" class="quiet">Full window</button>
+  </div>
+  <div class="bar mini-bar"><i id="mini-fill"></i><b id="mini-pace"></b></div>
+  <p id="mini-text"></p>
+  <p id="mini-session" class="mini-sub"></p>
+</div>
+<div class="tooltip" id="tooltip" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

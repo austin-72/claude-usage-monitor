@@ -1,0 +1,51 @@
+# Build output
+dist/
+*.exe
+*.syso
+
+# This app's personal data, if it's ever copied here: usage history, chats, settings
+*.jsonl
+chats/
+webview/
+config.json
+alerts.json
+instance.json
+check-settings.json
+*.log
+*.log.old
+ui-actions.log
+
+# Usage exports
+*.csv
+
+# Sign-ins, keys and secrets
+.env
+.env.*
+.credentials.json
+*credentials*
+*secret*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Claude Code's local settings and history
+.claude/
+CLAUDE.local.md
+*.local.json
+
+# Editor and Windows files that can reveal your setup
+.vscode/
+.idea/
+*.code-workspace
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Anywhere to keep your own notes
+private/
+personal/
+notes/
+
+# Local upload script
+github-update.bat
