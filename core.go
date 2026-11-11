@@ -29,6 +29,7 @@ type Config struct {
 	ChatPermission string `json:"chatPermission"`
 	ChatCwd        string `json:"chatCwd"`
 	AlwaysOnTop    bool   `json:"alwaysOnTop"`
+	MinimizeToTray bool   `json:"minimizeToTray"`
 }
 
 func defaultConfig() Config {
@@ -43,6 +44,7 @@ func defaultConfig() Config {
 		PollIdleMin:    15,
 		Theme:          "system",
 		ChatPermission: "default",
+		MinimizeToTray: true,
 	}
 }
 
@@ -161,10 +163,29 @@ func openSampleStore(path string) *SampleStore {
 	for r.Scan() {
 		var v Reading
 		if json.Unmarshal(r.Bytes(), &v) == nil && v.T > 0 {
+			if v.Week != nil {
+				v.Week.ResetsAt = roundToMinute(v.Week.ResetsAt)
+			}
+			if v.Session != nil {
+				v.Session.ResetsAt = roundToMinute(v.Session.ResetsAt)
+			}
+			for i := range v.Scoped {
+				v.Scoped[i].ResetsAt = roundToMinute(v.Scoped[i].ResetsAt)
+			}
 			s.samples = append(s.samples, v)
 		}
 	}
 	return s
+}
+
+// roundToMinute removes the second-level jitter in the reset times Claude Code
+// reports (3:00:00 one check, 2:59:59 the next), which otherwise looks like a
+// new week each time.
+func roundToMinute(t int64) int64 {
+	if t <= 0 {
+		return t
+	}
+	return (t + 30) / 60 * 60
 }
 
 func sameLimit(a, b *Limit) bool {

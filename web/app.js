@@ -10,6 +10,7 @@ let tab = "forecast";
 let whatIf = 100;      // percent of forecast pace for the slider
 let compact = false;
 let settingsDirty = false;
+let settingsNote = "";
 
 async function api(path, body) {
   const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -84,30 +85,80 @@ const ICONS = {
 };
 ICONS.exhausted = ICONS.over;
 
+/* ---------- which limits are in play ---------- */
+// Besides the overall weekly limit, a plan can have per-model limits such as
+// Fable. Each has its own forecast, as a percentage of its own limit.
+const scopedList = () => (S.scopedForecasts || []).filter((s) => s.forecast.status !== "nodata");
+const secondary = () => scopedList().find((s) => s.name === S.secondary) || null;
+const headlineScoped = () => scopedList().find((s) => s.name === S.headline) || null;
+
+// One sentence about a limit that isn't the headline. name "" is the overall limit.
+function otherLimitLine(name, g) {
+  const label = name ? `${name} is at ${pct(g.pct)} of its own limit` : `Your overall limit is at ${pct(g.pct)}`;
+  switch (g.status) {
+    case "nodata": return "";
+    case "exhausted": return name ? `${name} is used up until the reset.` : `${label}.`;
+    case "over": return g.runoutLikely ? `${label} and on course to run out ${whenRough(g.runoutLikely)}.` : `${label}.`;
+    case "tight":
+    case "safe": return `${label}, heading for about ${pct(Math.min(g.finalLikely, 100))} by the reset.`;
+    default: return `${label}.`;
+  }
+}
+
+function outlook(g) {
+  if (g.status === "over" && g.runoutLikely) return `runs out ${whenRough(g.runoutLikely)}`;
+  if (g.status === "safe" || g.status === "tight") return `heading for about ${pct(Math.min(g.finalLikely, 100))}`;
+  return "";
+}
+
+function runoutRange(g) {
+  if (g.runoutEarly && g.runoutLate && g.runoutLate - g.runoutEarly > 2 * HOUR) return ` The likely range runs from ${whenRough(g.runoutEarly)} to ${whenRough(g.runoutLate)}.`;
+  if (g.runoutEarly && !g.runoutLate) return ` It could come as early as ${whenRough(g.runoutEarly)}, or you could just reach the reset.`;
+  return "";
+}
+
 /* ---------- forecast tab ---------- */
-function verdict(f) {
+function overallVerdict(f) {
   const reset = whenExact(f.windowEnd);
   const left = span(f.windowEnd - nowS());
   const used = `You've used ${pct(f.pct)} of this week.`;
   switch (f.status) {
     case "exhausted":
-      return { cls: "exhausted", flag: "Limit reached", head: `Your weekly usage is used up until ${reset}.`, sub: `That's ${left} from now. Extra usage, if your plan has it, may still apply.` };
-    case "over": {
-      const short = f.windowEnd - f.runoutLikely;
-      let range = "";
-      if (f.runoutEarly && f.runoutLate && f.runoutLate - f.runoutEarly > 2 * HOUR) range = ` The likely range runs from ${whenRough(f.runoutEarly)} to ${whenRough(f.runoutLate)}.`;
-      else if (f.runoutEarly && !f.runoutLate) range = ` It could come as early as ${whenRough(f.runoutEarly)}, or you could just reach the reset.`;
-      return { cls: "over", flag: "On course to run out", head: `At this pace you'll run out ${whenRough(f.runoutLikely)}, ${roughSpan(short)} before the reset.`, sub: `${used}${range} Usage resets ${reset}.` };
-    }
+      return { f, cls: "exhausted", flag: "Limit reached", head: `Your weekly usage is used up until ${reset}.`, sub: `That's ${left} from now. Extra usage, if your plan has it, may still apply.` };
+    case "over":
+      return { f, cls: "over", flag: "On course to run out", head: `At this pace you'll run out ${whenRough(f.runoutLikely)}, ${roughSpan(f.windowEnd - f.runoutLikely)} before the reset.`, sub: `${used}${runoutRange(f)} Usage resets ${reset}.` };
     case "tight":
-      return { cls: "tight", flag: "Close to the limit", head: `It'll be close: you're heading for about ${pct(Math.min(f.finalLikely, 100))} by the reset.`, sub: `${used} It resets ${reset}, in ${left}. Heavier days than usual could use it up first.` };
+      return { f, cls: "tight", flag: "Close to the limit", head: `It'll be close: you're heading for about ${pct(Math.min(f.finalLikely, 100))} by the reset.`, sub: `${used} It resets ${reset}, in ${left}. Heavier days than usual could use it up first.` };
     case "safe":
-      return { cls: "safe", flag: "On course to last", head: `You're on course to finish the week around ${pct(f.finalLikely)}.`, sub: `${used} It resets ${reset}, in ${left}, with about ${pct(100 - f.finalLikely)} to spare.` };
+      return { f, cls: "safe", flag: "On course to last", head: `You're on course to finish the week around ${pct(f.finalLikely)}.`, sub: `${used} It resets ${reset}, in ${left}, with about ${pct(100 - f.finalLikely)} to spare.` };
     case "early":
-      return { cls: "neutral", flag: "New week", head: `This week has only just started. ${pct(f.pct)} used so far.`, sub: `A forecast appears after a few hours of use. Usage resets ${reset}.` };
+      return { f, cls: "neutral", flag: "New week", head: `This week has only just started. ${pct(f.pct)} used so far.`, sub: `A forecast appears after a few hours of use. Usage resets ${reset}.` };
     default:
-      return { cls: "neutral", flag: "Waiting for data", head: "No usage reading yet.", sub: S.check.error ? "See the message above." : `The first check runs by itself and uses none of your usage. Usage resets ${reset}.` };
+      return { f, cls: "neutral", flag: "Waiting for data", head: "No usage reading yet.", sub: S.check.error ? "See the message above." : `The first check runs by itself and uses none of your usage. Usage resets ${reset}.` };
   }
+}
+
+// The headline is about whichever limit you'd hit first.
+function verdict() {
+  const week = S.forecast;
+  const hs = headlineScoped();
+  if (!hs) {
+    const v = overallVerdict(week);
+    const extra = scopedList().map((s) => otherLimitLine(s.name, s.forecast)).filter(Boolean).join(" ");
+    if (extra && week.status !== "nodata" && week.status !== "exhausted") v.sub += ` ${extra}`;
+    return v;
+  }
+  const g = hs.forecast, name = hs.name;
+  const reset = whenExact(g.windowEnd);
+  const other = otherLimitLine("", week);
+  if (g.status === "exhausted") {
+    return { f: g, cls: "exhausted", flag: `${name} limit reached`, head: `${name} is used up until ${reset}.`, sub: `Other models still work. ${other}` };
+  }
+  return {
+    f: g, cls: "over", flag: `${name} on course to run out`,
+    head: `At this pace you'll run out of ${name} ${whenRough(g.runoutLikely)}, ${roughSpan(g.windowEnd - g.runoutLikely)} before the reset.`,
+    sub: `You've used ${pct(g.pct)} of your ${name} limit.${runoutRange(g)} ${other} Usage resets ${reset}.`,
+  };
 }
 
 function confidenceText(f) {
@@ -117,28 +168,64 @@ function confidenceText(f) {
   return `${label}. Assumes your usual hours, learned from ${basis}.`;
 }
 
+// How much of a per-model limit's work would have to move for it to last.
+function moveNeeded(g) {
+  const growth = g.finalLikely - g.pct;
+  if (growth <= 0) return 0;
+  return Math.min(100, Math.max(5, Math.ceil((1 - (100 - g.pct) / growth) * 20) * 5));
+}
+
+function adviceHTML() {
+  const week = S.forecast;
+  if (week.status === "exhausted" || week.status === "nodata") return "";
+  const blocks = [];
+  for (const s of scopedList()) {
+    const g = s.forecast, name = s.name;
+    if (g.status === "exhausted") {
+      blocks.push([`${name} is used up`, `New ${name} work has to wait until ${whenExact(g.windowEnd)} or go to another model. ${otherLimitLine("", week)}`]);
+      continue;
+    }
+    if (g.status !== "over" || !g.runoutLikely || !(g.k > 0)) continue;
+    const need = moveNeeded(g);
+    let text = `Move about ${need}% of your ${name} work to another model and ${name} should last until the reset.`;
+    const part = need > 55 ? 50 : need > 30 ? 25 : 0;
+    if (part) {
+      const w = whatIfCurve(g, 1 - part / 100);
+      if (w.runout && w.runout - g.runoutLikely >= HOUR) text += ` Move ${part === 50 ? "half" : "a quarter"} and it lasts until ${whenRough(w.runout)} instead of ${whenRough(g.runoutLikely)}.`;
+    }
+    let overall = "Work you move still counts toward your overall limit.";
+    if (week.status === "over" && week.runoutLikely && week.runoutLikely <= g.runoutLikely) overall = `Your overall limit is on course to run out first, ${whenRough(week.runoutLikely)}, and work you move still counts toward it. Moving work only helps if your total usage drops too.`;
+    else if (week.status === "over" && week.runoutLikely) overall = `Work you move still counts toward your overall limit, which is on course to run out ${whenRough(week.runoutLikely)}.`;
+    else if (week.status === "safe" || week.status === "tight") overall = `Work you move still counts toward your overall limit, which is heading for about ${pct(Math.min(week.finalLikely, 100))} at your current pace.`;
+    blocks.push([`Make ${name} last`, `${text} ${overall}`]);
+  }
+  return blocks.map(([t, b]) => `<div class="advice"><strong>${esc(t)}</strong><p>${esc(b)}</p></div>`).join("");
+}
+
 function renderForecast() {
   const f = S.forecast;
-  const v = verdict(f);
+  const sec = secondary();
+  const v = verdict();
   const mustKeepOpen = $("tab-forecast").querySelector("details.table-view")?.open;
   const readouts = [];
   if (f.status !== "nodata") {
     const delta = f.paceDelta;
     readouts.push(`<div><div class="big">${Math.abs(Math.round(delta))}<small>points ${delta >= 0 ? "ahead of" : "behind"}</small></div><div class="what">an even pace, which would be ${pct(f.evenPace)} by now</div></div>`);
     if (f.pct < 100) readouts.push(`<div><div class="big">${f.perDayBudget.toFixed(1)}<small>points a day</small></div><div class="what">is what you can use and still reach the reset</div></div>`);
-    if (f.hasRecent) readouts.push(`<div><div class="big">${f.last24h.toFixed(1)}<small>points</small></div><div class="what">used in the last 24 hours</div></div>`);
+    if (f.hasRecent) readouts.push(`<div><div class="big">${f.recentEst ? "~" : ""}${f.last24h.toFixed(1)}<small>points</small></div><div class="what">used in the last 24 hours${f.recentEst ? ", estimated because the monitor wasn't running for part of it" : ""}</div></div>`);
     if (S.stats.tokensLeft > 0 && f.pct < 100) readouts.push(`<div><div class="big">~${tokens(S.stats.tokensLeft)}<small>tokens left</small></div><div class="what">estimated from this week's Claude Code use</div></div>`);
   }
-  const canWhatIf = f.k > 0 && f.pct < 100;
+  const canWhatIf = (f.k > 0 && f.pct < 100) || (sec && sec.forecast.k > 0 && sec.forecast.pct < 100);
   $("tab-forecast").innerHTML = `
     <div class="verdict">
       <div class="flag ${v.cls}">${ICONS[v.cls] || ICONS.neutral}${esc(v.flag)}</div>
       <h1>${esc(v.head)}</h1>
-      <p class="sub">${esc(v.sub)} ${esc(confidenceText(f))}</p>
+      <p class="sub">${esc(v.sub)} ${esc(confidenceText(v.f))}</p>
     </div>
+    ${adviceHTML()}
     <div class="runway" id="runway"></div>
     <div class="legend" id="runway-legend"></div>
-    <details class="table-view"${mustKeepOpen ? " open" : ""}><summary>See these numbers as a table</summary>${runwayTable(f)}</details>
+    <details class="table-view"${mustKeepOpen ? " open" : ""}><summary>See these numbers as a table</summary>${runwayTable(f, sec)}</details>
     <div class="readout">${readouts.join("")}</div>
     ${canWhatIf ? `<div class="whatif">
       <div class="whatif-row">
@@ -156,17 +243,30 @@ function renderForecast() {
   }
 }
 
-function runwayTable(f) {
-  const rows = S.stats.days.map((d) => {
+const inGap = (g, t) => (g.gaps || []).some((x) => x.from < t && t < x.to);
+
+function runwayTable(f, sec) {
+  const cell = (g, d, kind) => {
     const end = d.end;
-    const measured = !d.future ? (end <= nowS() ? valueAt(f.curve || [], end) : f.pct) : null;
-    const proj = d.future || d.today ? valueAt(f.likely || [], Math.min(end, f.windowEnd)) : null;
+    if (kind === "used") {
+      if (d.future) return "";
+      return pct(end <= nowS() ? valueAt(g.curve || [], end) : g.pct) + (inGap(g, Math.min(end, nowS())) ? "*" : "");
+    }
+    if (!(d.future || d.today) || !g.likely || !g.likely.length) return "";
+    return pct(valueAt(g.likely, Math.min(end, g.windowEnd)));
+  };
+  let starred = false;
+  const rows = S.stats.days.map((d) => {
+    const cells = [cell(f, d, "used"), cell(f, d, "forecast")];
+    if (sec) cells.push(cell(sec.forecast, d, "used"), cell(sec.forecast, d, "forecast"));
+    if (cells.some((c) => c.endsWith("*"))) starred = true;
     return `<tr><td>${new Date(d.t * 1000).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}</td>
-      <td class="num">${measured === null ? "" : pct(measured)}</td>
-      <td class="num">${proj === null || !f.likely ? "" : pct(proj)}</td>
-      <td class="num">${pct(100 * (end - f.windowStart) / (f.windowEnd - f.windowStart))}</td></tr>`;
+      ${cells.map((c) => `<td class="num">${c}</td>`).join("")}
+      <td class="num">${pct(100 * (d.end - f.windowStart) / (f.windowEnd - f.windowStart))}</td></tr>`;
   }).join("");
-  return `<table class="data"><thead><tr><th>Day ending</th><th class="num">Used</th><th class="num">Forecast</th><th class="num">Even pace</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const heads = sec ? ["Overall used", "Overall forecast", `${esc(sec.name)} used`, `${esc(sec.name)} forecast`] : ["Used", "Forecast"];
+  return `<table class="data"><thead><tr><th>Day ending</th>${heads.map((h) => `<th class="num">${h}</th>`).join("")}<th class="num">Even pace</th></tr></thead><tbody>${rows}</tbody></table>
+    ${starred ? `<p class="note" style="margin-top:6px">* The monitor wasn't running at that moment, so the figure is filled in between the readings on either side.</p>` : ""}`;
 }
 
 function valueAt(pts, t) {
@@ -199,27 +299,36 @@ function whatIfCurve(f, mult) {
 
 function updateWhatIf() {
   const f = S.forecast;
-  const w = whatIfCurve(f, whatIf / 100);
+  const sec = secondary();
   $("whatif-out").textContent = whatIf === 100 ? "as usual" : `${whatIf}% as much`;
-  let text;
-  if (whatIf === 0) text = `You'd stay at ${pct(f.pct)} until the reset.`;
-  else if (w.runout) text = `You'd run out ${whenRough(w.runout)}, ${roughSpan(f.windowEnd - w.runout)} before the reset.`;
-  else text = `You'd finish the week around ${pct(w.final)}, with about ${pct(100 - w.final)} to spare.`;
-  $("whatif-text").textContent = text;
+  const one = (g) => {
+    if (g.pct >= 100) return "stay at the limit";
+    const w = whatIfCurve(g, whatIf / 100);
+    if (whatIf === 0 || !(g.k > 0)) return `stay at ${pct(g.pct)}`;
+    if (w.runout) return `run out ${whenRough(w.runout)}, ${roughSpan(g.windowEnd - w.runout)} before the reset`;
+    return `finish around ${pct(w.final)}`;
+  };
+  $("whatif-text").textContent = sec
+    ? `Overall you'd ${one(f)}. On ${sec.name} you'd ${one(sec.forecast)}.`
+    : `You'd ${one(f)}.`;
 }
 
 function metersHTML() {
   const L = S.limits;
-  const row = (name, l, extra) => {
+  const row = (name, l, extra, detail) => {
     const reset = l.resetsAt ? `resets ${l.resetsAt - nowS() < DAY ? clock(l.resetsAt) : whenExact(l.resetsAt)}` : "";
+    const tail = detail || reset;
     return `<div class="meter-row"><span class="label">${esc(name)}</span>
       <div class="bar" role="img" aria-label="${esc(name)} ${pct(l.pct)} used"><i style="width:${Math.min(100, l.pct)}%"></i>${extra || ""}</div>
-      <span class="detail">${pct(l.pct)} used${reset ? `, ${esc(reset)}` : ""}</span></div>`;
+      <span class="detail">${pct(l.pct)} used${tail ? `, ${esc(tail)}` : ""}</span></div>`;
   };
   const out = [];
-  if (L.week) out.push(row("This week", L.week, `<b style="left:${Math.min(100, S.forecast.evenPace)}%" title="Even pace"></b>`));
+  if (L.week) out.push(row("This week, all models", L.week, `<b style="left:${Math.min(100, S.forecast.evenPace)}%" title="Even pace"></b>`));
   if (L.session) out.push(row("5-hour session", L.session));
-  for (const n of L.scoped) out.push(row(`${n.name} this week`, n));
+  for (const n of L.scoped) {
+    const sf = scopedList().find((s) => s.name === n.name);
+    out.push(row(`${n.name} this week`, n, "", sf ? outlook(sf.forecast) : ""));
+  }
   if (L.extra && L.extra.enabled) {
     const money = (v) => (v == null ? "?" : new Intl.NumberFormat("en-US", { style: "currency", currency: L.extra.currency || "USD" }).format(v / 100));
     const p = L.extra.pct ?? (L.extra.limit ? 100 * (L.extra.used || 0) / L.extra.limit : 0);
@@ -228,19 +337,49 @@ function metersHTML() {
   return out.join("");
 }
 
+// Breaks a measured curve wherever the monitor wasn't running, so those
+// stretches can be drawn as "not measured" instead of as a confident line.
+function splitAtGaps(curve, gaps) {
+  const gs = (gaps || []).slice().sort((a, b) => a.from - b.from);
+  const segs = [];
+  let cur = [], gi = 0;
+  for (const q of curve) {
+    while (gi < gs.length && q.t >= gs[gi].to) {
+      cur.push({ t: gs[gi].from, p: gs[gi].pFrom });
+      segs.push(cur);
+      cur = [{ t: gs[gi].to, p: gs[gi].pTo }];
+      gi++;
+    }
+    if (gi < gs.length && q.t > gs[gi].from && q.t < gs[gi].to) continue;
+    cur.push(q);
+  }
+  segs.push(cur);
+  return segs.filter((s) => s.length > 1);
+}
+
 /* The runway: one chart, one axis. Time runs to the reset wall on the right, the
-   weekly limit is the ceiling. The question it answers is which one you hit first. */
+   limit is the ceiling. The question it answers is which one you hit first.
+   A per-model limit such as Fable is drawn as a second line: each line is a
+   percentage of its own limit, so both share the same ceiling. */
 function drawRunway() {
   const host = $("runway");
   if (!host || !S) return;
   const f = S.forecast;
+  const secS = secondary();
+  const sf = secS ? secS.forecast : null;
+  const secName = secS ? secS.name : "";
   const W = Math.max(host.clientWidth, 320);
   const H = Math.round(Math.max(230, Math.min(W * 0.38, 340)));
   const m = { l: 42, r: 14, t: 22, b: 26 };
   const x = (t) => m.l + (W - m.l - m.r) * (t - f.windowStart) / (f.windowEnd - f.windowStart);
   const y = (p) => m.t + (H - m.t - m.b) * (1 - p / 100);
   const line = (pts) => pts.map((q, i) => `${i ? "L" : "M"}${x(q.t).toFixed(1)} ${y(q.p).toFixed(1)}`).join("");
-  let o = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Weekly usage so far and forecast until the reset">`;
+  const dayShort = (t) => new Date(t * 1000).toLocaleDateString("en-US", { weekday: "short" });
+  let o = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Usage so far and forecast until the reset">`;
+
+  // stretches with no readings: a quiet band behind everything
+  const gaps = (f.gaps || []).concat(sf ? (sf.gaps || []).filter((g) => !(f.gaps || []).some((h) => h.from === g.from && h.to === g.to)) : []);
+  for (const g of gaps) o += `<rect x="${x(g.from).toFixed(1)}" y="${y(100)}" width="${Math.max(1, x(g.to) - x(g.from)).toFixed(1)}" height="${y(0) - y(100)}" fill="var(--gap)"/>`;
 
   for (const p of [25, 50, 75]) {
     o += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(p)}" y2="${y(p)}" stroke="var(--grid)"/>`;
@@ -252,17 +391,16 @@ function drawRunway() {
   for (const d of S.stats.days) {
     if (d.t > f.windowStart) o += `<line x1="${x(d.t)}" x2="${x(d.t)}" y1="${y(0)}" y2="${y(100)}" stroke="var(--grid)"/>`;
     if (x(d.end) - x(d.t) >= 28) {
-      const label = new Date(d.t * 1000).toLocaleDateString("en-US", { weekday: "short" });
-      o += `<text class="tick${d.today ? " strong" : ""}" x="${x((d.t + d.end) / 2)}" y="${H - 7}" text-anchor="middle">${label}</text>`;
+      o += `<text class="tick${d.today ? " strong" : ""}" x="${x((d.t + d.end) / 2)}" y="${H - 7}" text-anchor="middle">${dayShort(d.t)}</text>`;
     }
   }
 
-  // ceiling and reset wall: the two things the curve can hit
+  // ceiling and reset wall: the two things a curve can hit
   o += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(100)}" y2="${y(100)}" stroke="var(--ink)" stroke-width="1.5"/>`;
   o += `<text class="tick strong" x="${m.l - 8}" y="${y(100) + 4}" text-anchor="end">100%</text>`;
-  o += `<text class="tick strong" x="${m.l + 4}" y="${y(100) - 7}">Weekly limit</text>`;
+  o += `<text class="tick strong" x="${m.l + 4}" y="${y(100) - 7}">${sf ? "Limit" : "Weekly limit"}</text>`;
   o += `<line x1="${x(f.windowEnd)}" x2="${x(f.windowEnd)}" y1="${y(100)}" y2="${y(0)}" stroke="var(--ink)" stroke-width="1.5"/>`;
-  o += `<text class="tick strong" x="${x(f.windowEnd) - 2}" y="${y(100) - 7}" text-anchor="end">Resets ${esc(new Date(f.windowEnd * 1000).toLocaleDateString("en-US", { weekday: "short" }))} ${esc(clock(f.windowEnd))}</text>`;
+  o += `<text class="tick strong" x="${x(f.windowEnd) - 2}" y="${y(100) - 7}" text-anchor="end">Resets ${esc(dayShort(f.windowEnd))} ${esc(clock(f.windowEnd))}</text>`;
 
   // cone between the slow and fast forecasts
   if (f.low && f.high && f.low.length > 1) {
@@ -279,29 +417,73 @@ function drawRunway() {
     const end = curve[curve.length - 1];
     o += `<path d="${line(curve)}L${x(end.t).toFixed(1)} ${y(0)}L${x(curve[0].t).toFixed(1)} ${y(0)}Z" fill="var(--water)"/>`;
   }
-  if (f.likely && f.likely.length) o += `<path d="${line(f.likely)}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-dasharray="6 4"/>`;
+  const measured = (g, color) => {
+    let s = "";
+    for (const seg of splitAtGaps(g.curve || [], g.gaps)) s += `<path d="${line(seg)}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+    for (const q of g.gaps || []) s += `<line x1="${x(q.from).toFixed(1)}" y1="${y(q.pFrom).toFixed(1)}" x2="${x(q.to).toFixed(1)}" y2="${y(q.pTo).toFixed(1)}" stroke="${color}" stroke-width="2" stroke-dasharray="0.1 6" stroke-linecap="round"/>`;
+    return s;
+  };
+  const hasLikely = (g) => g && g.likely && g.likely.length > 0;
+  if (hasLikely(sf)) o += `<path d="${line(sf.likely)}" fill="none" stroke="var(--series-2)" stroke-width="2" stroke-dasharray="6 4"/>`;
+  if (hasLikely(f)) o += `<path d="${line(f.likely)}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-dasharray="6 4"/>`;
+
+  // the what-if line follows whichever limit the headline is about
+  const hs = headlineScoped();
+  const wiOf = hs && sf && hs.name === secName ? sf : f;
   let wi = null;
-  if (whatIf !== 100 && f.k > 0 && f.pct < 100) {
-    wi = whatIfCurve(f, whatIf / 100);
-    o += `<path d="${line(wi.pts)}" fill="none" stroke="var(--series-2)" stroke-width="2" stroke-dasharray="6 4"/>`;
+  if (whatIf !== 100 && wiOf.k > 0 && wiOf.pct < 100) {
+    wi = whatIfCurve(wiOf, whatIf / 100);
+    o += `<path d="${line(wi.pts)}" fill="none" stroke="var(--series-3)" stroke-width="2" stroke-dasharray="2 3"/>`;
   }
+  const wiName = wiOf === f ? (sf ? "What-if, overall" : "What-if") : `What-if, ${secName}`;
+
+  if (sf) o += measured(sf, "var(--series-2)");
+  o += measured(f, "var(--series-1)");
+
+  // Two labels at the same x: the higher line's label goes above, the other below.
+  const pair = (ya, yb, apart, together) => (yb === null || Math.abs(ya - yb) >= 20 ? apart : (ya <= yb ? together : [together[1], together[0]]));
   if (curve.length) {
-    o += `<path d="${line(curve)}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>`;
     const nx = x(f.now), ny = y(f.pct);
+    const sy = sf && (sf.curve || []).length ? y(sf.pct) : null;
+    const [da, db] = pair(ny, sy, [-9, -9], [-9, 19]);
+    // Keep clear of the run-out labels, which sit just right of "now" when a limit is nearly gone.
+    const crowded = [f, sf].some((g) => g && g.runoutLikely && x(g.runoutLikely) - nx < 230);
+    const right = nx < W - 130 && !crowded;
+    const tx = nx + (right ? 10 : -10), anchor = right ? "start" : "end";
+    if (sy !== null) {
+      o += `<circle cx="${nx}" cy="${sy}" r="5" fill="var(--series-2)" stroke="var(--plane)" stroke-width="2"/>`;
+      o += `<text class="tick strong" x="${tx}" y="${sy + db}" text-anchor="${anchor}">${esc(secName)} ${pct(sf.pct)}</text>`;
+    }
     o += `<circle cx="${nx}" cy="${ny}" r="5" fill="var(--series-1)" stroke="var(--plane)" stroke-width="2"/>`;
-    const right = nx < W - 110;
-    o += `<text class="tick strong" x="${nx + (right ? 10 : -10)}" y="${ny - 8}" text-anchor="${right ? "start" : "end"}">Now, ${pct(f.pct)}</text>`;
+    o += `<text class="tick strong" x="${tx}" y="${ny + da}" text-anchor="${anchor}">${sy !== null ? `Overall ${pct(f.pct)}` : `Now, ${pct(f.pct)}`}</text>`;
   }
-  // where the forecast meets the ceiling
-  if (f.runoutLikely) {
-    const rx = x(f.runoutLikely);
-    o += `<circle cx="${rx}" cy="${y(100)}" r="5.5" fill="var(--critical)" stroke="var(--plane)" stroke-width="2"/>`;
-    const anchor = rx > W - 130 ? "end" : rx < 150 ? "start" : "middle";
-    o += `<text class="tick crit" x="${rx}" y="${y(100) + 20}" text-anchor="${anchor}">Runs out ${esc(new Date(f.runoutLikely * 1000).toLocaleDateString("en-US", { weekday: "short" }))} ${esc(clock(Math.round(f.runoutLikely / HOUR) * HOUR))}</text>`;
-  } else if (f.likely && f.likely.length && f.status !== "exhausted") {
-    const yy = y(Math.min(f.finalLikely, 100));
-    o += `<circle cx="${x(f.windowEnd)}" cy="${yy}" r="4" fill="var(--series-1)" stroke="var(--plane)" stroke-width="2"/>`;
-    o += `<text class="tick strong" x="${x(f.windowEnd) - 9}" y="${yy + 18}" text-anchor="end">About ${pct(f.finalLikely)}</text>`;
+
+  // where each forecast ends: at the ceiling, or at the reset wall
+  const runLabel = (g, name, row) => {
+    const dot = x(g.runoutLikely);
+    // Soon after "now", the label starts to the right of the now point so the two don't overlap.
+    const near = dot - x(f.now) < 230 && x(f.now) + 14 + 200 < W - m.r;
+    const rx = near ? Math.max(dot, x(f.now) + 14) : dot;
+    const anchor = near ? "start" : rx > W - 150 ? "end" : rx < 170 ? "start" : "middle";
+    const when = `${dayShort(g.runoutLikely)} ${clock(Math.round(g.runoutLikely / HOUR) * HOUR)}`;
+    return `<circle cx="${dot}" cy="${y(100)}" r="5.5" fill="var(--critical)" stroke="var(--plane)" stroke-width="2"/>
+      <text class="tick crit" x="${rx}" y="${y(100) + 20 + 17 * row}" text-anchor="${anchor}">${esc(name ? `${name} runs out ${when}` : `Runs out ${when}`)}</text>`;
+  };
+  const bothRun = sf && sf.runoutLikely && f.runoutLikely;
+  if (f.runoutLikely) o += runLabel(f, sf ? "Overall" : "", bothRun && f.runoutLikely > sf.runoutLikely ? 1 : 0);
+  if (sf && sf.runoutLikely) o += runLabel(sf, secName, bothRun && sf.runoutLikely >= f.runoutLikely ? 1 : 0);
+  const endsAtWall = (g) => g && !g.runoutLikely && hasLikely(g) && g.status !== "exhausted";
+  const fy = endsAtWall(f) ? y(Math.min(f.finalLikely, 100)) : null;
+  const sy2 = endsAtWall(sf) ? y(Math.min(sf.finalLikely, 100)) : null;
+  if (fy !== null) {
+    const [da] = pair(fy, sy2, [18, 18], [-9, 18]);
+    o += `<circle cx="${x(f.windowEnd)}" cy="${fy}" r="4" fill="var(--series-1)" stroke="var(--plane)" stroke-width="2"/>`;
+    o += `<text class="tick strong" x="${x(f.windowEnd) - 9}" y="${fy + da}" text-anchor="end">${sf ? "Overall about" : "About"} ${pct(f.finalLikely)}</text>`;
+  }
+  if (sy2 !== null) {
+    const db = fy === null ? 18 : pair(fy, sy2, [18, 18], [-9, 18])[1];
+    o += `<circle cx="${x(f.windowEnd)}" cy="${sy2}" r="4" fill="var(--series-2)" stroke="var(--plane)" stroke-width="2"/>`;
+    o += `<text class="tick strong" x="${x(f.windowEnd) - 9}" y="${sy2 + db}" text-anchor="end">${esc(secName)} about ${pct(sf.finalLikely)}</text>`;
   }
   o += `<line id="cross" x1="0" x2="0" y1="${y(100)}" y2="${y(0)}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/>`;
   o += `<rect id="hit" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" tabindex="0" aria-label="Move across the chart to read values"/>`;
@@ -309,11 +491,15 @@ function drawRunway() {
   host.innerHTML = o;
 
   const leg = [];
-  if (curve.length) leg.push(`<span><i></i>Used${curve.some((q) => q.est) ? " (start of week estimated from local activity)" : ""}</span>`);
-  if (f.likely && f.likely.length) leg.push(`<span><i class="dash"></i>Forecast</span><span><i class="area"></i>Likely range</span>`);
-  if (wi) leg.push(`<span><i class="alt"></i>What-if</span>`);
+  const estNote = curve.some((q) => q.est) ? " (start of week estimated from local activity)" : "";
+  if (curve.length) leg.push(`<span><i></i>${sf ? "Overall, all models" : "Used"}${estNote}</span>`);
+  if (sf && (sf.curve || []).length) leg.push(`<span><i class="s2"></i>${esc(secName)}, share of its own limit</span>`);
+  if (hasLikely(f) || hasLikely(sf)) leg.push(`<span><i class="dash${sf ? " ink" : ""}"></i>Forecast</span>`);
+  if (hasLikely(f)) leg.push(`<span><i class="area"></i>Likely range${sf ? ", overall" : ""}</span>`);
+  if (wi) leg.push(`<span><i class="alt"></i>${esc(wiName)}</span>`);
   leg.push(`<span><i class="dot"></i>Even pace</span>`);
-  if (f.lastWeek && f.lastWeek.length) leg.push(`<span><i class="gray"></i>Last week${f.lastWeek[0].est ? " (estimated)" : ""}</span>`);
+  if (f.lastWeek && f.lastWeek.length) leg.push(`<span><i class="gray"></i>Last week${sf ? ", overall" : ""}${f.lastWeek[0].est ? " (estimated)" : ""}</span>`);
+  if (gaps.length) leg.push(`<span><i class="area gap"></i>Not measured: the monitor wasn't running</span>`);
   $("runway-legend").innerHTML = leg.join("");
 
   const hit = $("hit"), cross = $("cross");
@@ -326,13 +512,19 @@ function drawRunway() {
     const cx = x(t);
     cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
     const rows = [];
-    if (curve.length && t <= f.now) rows.push([pct(valueAt(curve, t)), "Used", "var(--series-1)"]);
-    if (f.likely && f.likely.length && t >= f.now) {
-      rows.push([pct(valueAt(f.likely, t)), "Forecast", "var(--series-1)"]);
+    const past = (g, name, color) => {
+      if (!(g.curve || []).length || t > g.now) return;
+      rows.push([inGap(g, t) ? "Not measured" : pct(valueAt(g.curve, t)), name, color]);
+    };
+    past(f, sf ? "Overall" : "Used", "var(--series-1)");
+    if (sf) past(sf, secName, "var(--series-2)");
+    if (hasLikely(f) && t >= f.now) {
+      rows.push([pct(valueAt(f.likely, t)), sf ? "Overall forecast" : "Forecast", "var(--series-1)"]);
       const lo = pct(valueAt(f.low, t)), hi = pct(valueAt(f.high, t));
       rows.push([lo === hi ? lo : `${lo} to ${hi}`, "Likely range", "var(--ink-3)"]);
     }
-    if (wi && t >= f.now) rows.push([pct(valueAt(wi.pts, t)), "What-if", "var(--series-2)"]);
+    if (hasLikely(sf) && t >= sf.now) rows.push([pct(valueAt(sf.likely, t)), `${secName} forecast`, "var(--series-2)"]);
+    if (wi && t >= f.now) rows.push([pct(valueAt(wi.pts, t)), wiName, "var(--series-3)"]);
     rows.push([pct(100 * (t - f.windowStart) / (f.windowEnd - f.windowStart)), "Even pace", "var(--ink-3)"]);
     if (f.lastWeek && f.lastWeek.length) rows.push([pct(valueAt(f.lastWeek, t)), "Last week", "var(--ink-3)"]);
     const head = new Date(t * 1000).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -372,32 +564,55 @@ function barTip(el, text) {
   el.addEventListener("blur", () => { $("tooltip").hidden = true; });
 }
 
-function dayBars(days) {
+// One bar per day for the overall limit and, when the plan has a per-model
+// limit, a second bar beside it for that limit.
+function dayBars(days, scopedName) {
   const W = 480, H = 190, m = { l: 34, r: 4, t: 18, b: 24 };
   const n = days.length;
-  const max = Math.max(10, ...days.map((d) => d.pct));
+  const max = Math.max(10, ...days.map((d) => Math.max(d.pct, scopedName ? d.scopedPct : 0)));
   const top = Math.ceil(max / 5) * 5;
   const y = (v) => m.t + (H - m.t - m.b) * (1 - v / top);
   const bw = (W - m.l - m.r) / n;
-  let o = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Points of weekly usage per day" style="width:100%;height:auto">`;
+  const bar = (bx, width, v, color) => {
+    const h = Math.max(v > 0 ? 3 : 0, y(0) - y(v));
+    if (h <= 0) return ["", 0];
+    const r = Math.min(4, h, width / 2);
+    return [`<path class="mark" d="M${bx} ${y(0)}V${y(0) - h + r}Q${bx} ${y(0) - h} ${bx + r} ${y(0) - h}H${bx + width - r}Q${bx + width} ${y(0) - h} ${bx + width} ${y(0) - h + r}V${y(0)}Z" fill="${color}"/>`, h];
+  };
+  let o = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Points used per day" style="width:100%;height:auto">`;
   for (const g of [0, top / 2, top]) {
     o += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(g)}" y2="${y(g)}" stroke="${g === 0 ? "var(--axis)" : "var(--grid)"}"/>`;
     o += `<text class="tick" x="${m.l - 6}" y="${y(g) + 4}" text-anchor="end">${g}</text>`;
   }
   days.forEach((d, i) => {
     const bx = m.l + i * bw + 7, width = bw - 14;
-    const h = Math.max(d.pct > 0 ? 3 : 0, y(0) - y(d.pct));
-    const r = Math.min(4, h);
-    const path = `M${bx} ${y(0)}V${y(0) - h + r}Q${bx} ${y(0) - h} ${bx + r} ${y(0) - h}H${bx + width - r}Q${bx + width} ${y(0) - h} ${bx + width} ${y(0) - h + r}V${y(0)}Z`;
     const name = new Date(d.t * 1000).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-    const tip = d.future ? `${name}: still to come` : `${name}: ${d.pct.toFixed(1)} points${d.pctEst ? " (estimated)" : ""}, ${tokens(d.tokens)} tokens, ${d.requests} responses`;
+    let tip = `${name}: still to come`;
+    if (!d.future) {
+      tip = `${name}: ${d.pct.toFixed(1)} points overall${d.pctEst ? " (estimated)" : ""}`;
+      if (scopedName) tip += `, ${d.scopedPct.toFixed(1)} points of the ${scopedName} limit`;
+      tip += `. ${tokens(d.tokens)} tokens in ${d.requests} responses`;
+      if (scopedName && d.tokens > 0) tip += `, ${tokens(d.scopedTokens)} of them ${scopedName}`;
+      tip += ".";
+      if (d.gap) tip += " The monitor wasn't running for part of this day, so usage may belong to a neighbouring day.";
+    }
     o += `<g class="barhit" tabindex="0" data-tip="${esc(tip)}"><rect class="hit" x="${m.l + i * bw}" y="${m.t}" width="${bw}" height="${H - m.t - m.b}" fill="transparent"/>`;
-    if (h > 0) o += `<path class="mark" d="${path}" fill="var(--series-1)"/>`;
-    if (d.pct >= 0.5) o += `<text class="tick" x="${bx + width / 2}" y="${y(0) - h - 5}" text-anchor="middle">${d.pct.toFixed(d.pct < 10 ? 1 : 0)}</text>`;
-    const dayLabel = new Date(d.t * 1000).toLocaleDateString("en-US", { weekday: "short" });
+    if (scopedName) {
+      const w2 = (width - 2) / 2;
+      o += bar(bx, w2, d.pct, "var(--series-1)")[0];
+      o += bar(bx + w2 + 2, w2, d.scopedPct, "var(--series-2)")[0];
+    } else {
+      const [path, h] = bar(bx, width, d.pct, "var(--series-1)");
+      o += path;
+      if (d.pct >= 0.5) o += `<text class="tick" x="${bx + width / 2}" y="${y(0) - h - 5}" text-anchor="middle">${d.pct.toFixed(d.pct < 10 ? 1 : 0)}</text>`;
+    }
+    const dayLabel = new Date(d.t * 1000).toLocaleDateString("en-US", { weekday: "short" }) + (d.gap ? "*" : "");
     o += `<text class="tick${d.today ? " strong" : ""}" x="${bx + width / 2}" y="${H - 7}" text-anchor="middle">${dayLabel}</text></g>`;
   });
-  return o + "</svg>";
+  o += "</svg>";
+  const legend = scopedName ? `<div class="legend" style="margin:0 0 4px"><span><i class="sw"></i>Overall, all models</span><span><i class="sw s2"></i>${esc(scopedName)}</span></div>` : "";
+  const gapNote = days.some((d) => d.gap) ? `<p class="note" style="margin:4px 0 0">* The monitor wasn't running for part of that day.</p>` : "";
+  return legend + o + gapNote;
 }
 
 function heatColor(v, max) {
@@ -452,7 +667,7 @@ function renderStats() {
   $("tab-stats").innerHTML = `
     <p class="facts">${esc(facts.join(" ")) || "Statistics appear once Claude Code has been used on this PC."}</p>
     <div class="stats-grid">
-      <section><h2>Points used each day</h2><p class="note">One point is 1% of your weekly limit. The reset day appears at both ends of the week.</p>${dayBars(st.days)}</section>
+      <section><h2>Points used each day</h2><p class="note">${st.scopedName ? `One point is 1% of a limit. ${esc(st.scopedName)} points are a share of the ${esc(st.scopedName)} limit, so the two bars aren't the same amount of usage.` : "One point is 1% of your weekly limit."} The reset day appears at both ends of the week.</p>${dayBars(st.days, st.scopedName)}</section>
       <section><h2>When you use Claude Code</h2><p class="note">Tokens by weekday and hour, last 4 weeks.</p>${heatmap(st)}</section>
       <section><h2>By model</h2><p class="note">Split of this week's points, estimated from tokens.</p>${shareTable(st.models, "Model")}</section>
       <section><h2>By project</h2><p class="note">Hover a name for its full folder.</p>${shareTable(st.projects, "Folder", { detail: true })}</section>
@@ -491,7 +706,7 @@ function renderSettings() {
       <div class="field-row"><label for="s-claude">Claude Code program</label><input class="long" id="s-claude" spellcheck="false" value="${esc(c.claudePath)}" placeholder="${esc(S.check.claude || "Found automatically")}"></div>
     </section>
     <section><h2>Notifications</h2>
-      <div class="field-row">Tell me when weekly usage passes
+      <div class="field-row">Tell me when weekly usage, or a per-model limit such as Fable, passes
         ${[50, 75, 90, 95].map((n) => `<label class="check" style="margin:0"><input type="checkbox" data-alert="${n}"${has(n) ? " checked" : ""}>${n}%</label>`).join("")}
       </div>
       <label class="check"><input type="checkbox" id="s-af"${c.alertForecast ? " checked" : ""}>Tell me if I'm on course to run out before the reset</label>
@@ -500,15 +715,16 @@ function renderSettings() {
     </section>
     <section><h2>Window</h2>
       <label class="check"><input type="checkbox" id="s-auto"${S.autostart ? " checked" : ""}>Start with Windows, in the tray</label>
+      <label class="check"><input type="checkbox" id="s-min"${c.minimizeToTray ? " checked" : ""}>Minimizing sends the window to the tray instead of the taskbar</label>
       <label class="check"><input type="checkbox" id="s-top"${c.alwaysOnTop ? " checked" : ""}>Keep this window on top</label>
       <div class="field-row">Theme <select id="s-theme">${[["system", "Match Windows"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<option value="${v}"${v === c.theme ? " selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="field-row"><button class="primary" id="s-save">Save settings</button><span class="note" id="s-note" style="margin:0"></span></div>
+      <div class="field-row"><button class="primary" id="s-save">Save settings</button><span class="note" id="s-note" style="margin:0">${esc(settingsNote)}</span></div>
     </section>
     <section class="privacy"><h2>How this stays free of usage</h2>
       <p>The only thing that sends anything to Claude is the chat box, when you press Send. Checks use Claude Code's own usage command and stop automatically if Claude Code ever reports model activity during one.</p>
       <p>This app never reads your Claude password or sign-in tokens. Statistics read token counts from Claude Code's history on this PC, and nothing leaves it. Your readings and chats are stored in <code>%LOCALAPPDATA%\\ClaudeUsageMonitor</code>.</p>
     </section>
-    <section><div class="field-row"><button class="quiet" id="s-quit">Quit the monitor</button><span class="note" style="margin:0">Closing the window keeps it running in the tray. Version ${esc(S.version)}.</span></div></section>
+    <section><div class="field-row"><button class="quiet" id="s-quit">Quit the monitor</button><span class="note" style="margin:0">Closing the window, or Hide to tray, keeps it running in the tray. Version ${esc(S.version)}.</span></div></section>
   </div>`;
   $("tab-settings").addEventListener("input", () => { settingsDirty = true; }, { once: true });
   $("s-save").addEventListener("click", saveSettings);
@@ -523,13 +739,13 @@ async function saveSettings() {
     claudePath: $("s-claude").value.trim(),
     alerts: [...document.querySelectorAll("[data-alert]")].filter((e) => e.checked).map((e) => +e.dataset.alert),
     alertForecast: $("s-af").checked, alertSession: $("s-as").checked, alertReset: $("s-ar").checked,
-    alwaysOnTop: $("s-top").checked, theme: $("s-theme").value, autostart: $("s-auto").checked,
+    alwaysOnTop: $("s-top").checked, minimizeToTray: $("s-min").checked, theme: $("s-theme").value, autostart: $("s-auto").checked,
   };
   try {
     const st = await api("/api/config", body);
     settingsDirty = false;
+    settingsNote = "Settings saved.";
     setState(st);
-    $("s-note").textContent = "Settings saved.";
   } catch (e) {
     $("s-note").textContent = e.message;
   }
@@ -574,14 +790,19 @@ function renderMini() {
   $("mini-fill").style.width = `${Math.min(100, wk ? wk.pct : 0)}%`;
   $("mini-pace").style.left = `${Math.min(100, f.evenPace)}%`;
   let t = "Waiting for the first reading.";
-  if (f.status === "over") t = `Runs out ${whenRough(f.runoutLikely)}.`;
+  const hs = headlineScoped();
+  if (hs && hs.forecast.status === "exhausted") t = `${hs.name} is used up.`;
+  else if (hs) t = `${hs.name} runs out ${whenRough(hs.forecast.runoutLikely)}.`;
+  else if (f.status === "over") t = `Runs out ${whenRough(f.runoutLikely)}.`;
   else if (f.status === "tight") t = `Close: about ${pct(Math.min(f.finalLikely, 100))} by the reset.`;
   else if (f.status === "safe") t = `Should finish around ${pct(f.finalLikely)}.`;
   else if (f.status === "exhausted") t = "Used up.";
   else if (f.status === "early") t = "New week, too early to forecast.";
   $("mini-text").textContent = `${t} Resets ${whenExact(f.windowEnd)}.`;
   const se = S.limits.session;
-  $("mini-session").textContent = se ? `5-hour session ${pct(se.pct)}${se.resetsAt ? `, resets ${clock(se.resetsAt)}` : ""}` : "";
+  const lines = scopedList().map((s) => `${s.name} ${pct(s.forecast.pct)}`);
+  if (se) lines.push(`5-hour session ${pct(se.pct)}${se.resetsAt ? `, resets ${clock(se.resetsAt)}` : ""}`);
+  $("mini-session").textContent = lines.join(". ");
 }
 
 function setTab(name) {
@@ -593,7 +814,7 @@ function setTab(name) {
   if (!S) return;
   if (name === "forecast") renderForecast();
   if (name === "stats") renderStats();
-  if (name === "settings") { settingsDirty = false; renderSettings(); }
+  if (name === "settings") { settingsDirty = false; settingsNote = ""; renderSettings(); }
 }
 
 async function setCompact(on, tellApp = true) {
@@ -926,6 +1147,7 @@ function wire() {
     api("/api/refresh", {}).catch(() => {});
   });
   $("compact-btn").addEventListener("click", () => setCompact(true));
+  $("hide-btn").addEventListener("click", () => api("/api/window", { hide: true }).catch(() => {}));
   $("mini-expand").addEventListener("click", () => setCompact(false));
   document.addEventListener("click", (e) => {
     const a = e.target.closest?.("a[href]");

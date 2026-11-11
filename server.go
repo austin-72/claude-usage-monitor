@@ -240,6 +240,7 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uiSetTopmost(body.Config.AlwaysOnTop)
+	uiSetMinToTray(body.Config.MinimizeToTray)
 	s.app.requestRefresh()
 	writeOK(w, s.app.State())
 }
@@ -247,12 +248,16 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Compact *bool `json:"compact"`
+		Hide    bool  `json:"hide"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	if body.Compact != nil {
 		uiSetCompact(*body.Compact)
+	}
+	if body.Hide {
+		uiHide()
 	}
 	writeOK(w, map[string]bool{"ok": true})
 }

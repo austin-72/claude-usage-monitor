@@ -10,11 +10,14 @@ Double-click `ClaudeUsageMonitor.exe`. There is nothing to install. Windows may 
 
 You need Claude Code installed and signed in with your Claude account. The window uses Microsoft Edge WebView2, which is built into Windows 11 and most Windows 10 PCs. Without it, the monitor opens in your default browser.
 
-Closing the window keeps the monitor running in the tray, with your weekly percentage on the icon. Use **Quit** in the tray menu or in Settings to stop it.
+Closing or minimizing the window, or pressing **Hide to tray**, keeps the monitor running in the tray, with your weekly percentage on the icon. Use **Quit** in the tray menu or in Settings to stop it.
 
 ## Features
 
 - **Forecast:** when usage will run out, or where you'll finish the week, with a likely range. It learns your usual hours, so it doesn't assume you use Claude while you sleep.
+- **Per-model limits:** a limit such as Fable gets its own line on the chart, its own run-out forecast and its own alerts. The headline is about whichever limit you'd hit first.
+- **Model advice:** when a per-model limit is on course to run out, see how much of that work to move to another model to make it last.
+- **Honest gaps:** stretches when the monitor wasn't running are marked as not measured instead of drawn as a confident line.
 - **What-if slider:** see how using Claude more or less changes the outcome.
 - **Statistics:** points per day, hour-of-week heatmap, split by model, project and conversation, and past weeks. Export to CSV.
 - **Every meter Claude Code reports:** weekly, 5-hour session, per-model weekly limits and extra usage.

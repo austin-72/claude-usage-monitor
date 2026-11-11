@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -52,6 +53,65 @@ type Forecast struct {
 
 	ShapeSource string `json:"shapeSource"` // history, recent, flat
 	MeasuredN   int    `json:"measuredN"`
+
+	// Gaps are stretches with no readings, because the monitor wasn't running.
+	// Usage across a gap is known only at its two ends.
+	Gaps      []Gap `json:"gaps"`
+	RecentEst bool  `json:"recentEst"` // the last-24-hours figure spans a gap
+}
+
+// Gap is one unmeasured stretch of the usage curve.
+type Gap struct {
+	From  int64   `json:"from"`
+	To    int64   `json:"to"`
+	PFrom float64 `json:"pFrom"`
+	PTo   float64 `json:"pTo"`
+}
+
+// gapAfter is how long without a reading counts as unmeasured. Readings are
+// kept at least every 30 minutes while the monitor runs, and a run of failed
+// checks backs off to an hour at most.
+const gapAfter = 2 * 3600
+
+func findGaps(m []Pt) []Gap {
+	gaps := []Gap{}
+	for i := 1; i < len(m); i++ {
+		if m[i].T-m[i-1].T > gapAfter {
+			gaps = append(gaps, Gap{From: m[i-1].T, To: m[i].T, PFrom: m[i-1].P, PTo: m[i].P})
+		}
+	}
+	return gaps
+}
+
+// limitPick chooses which meter of a reading a forecast is about.
+type limitPick func(Reading) *Limit
+
+func pickWeek(r Reading) *Limit { return r.Week }
+
+func pickScoped(name string) limitPick {
+	return func(r Reading) *Limit {
+		for i := range r.Scoped {
+			if r.Scoped[i].Name == name {
+				return &r.Scoped[i].Limit
+			}
+		}
+		return nil
+	}
+}
+
+// modelMatches reports whether a model id belongs to a named limit such as "Fable".
+func modelMatches(model, limitName string) bool {
+	return strings.Contains(strings.ToLower(model), strings.ToLower(limitName))
+}
+
+func eventsForLimit(events []TokenEvent, name string) []TokenEvent {
+	var out []TokenEvent
+	for _, e := range events {
+		if modelMatches(e.Model, name) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // activityShape is the typical activity for each hour of the week, averaging 1.
@@ -133,16 +193,17 @@ func (s activityShape) units(a, b time.Time) float64 {
 
 // measuredCurve returns this window's readings as a non-decreasing curve.
 // A real drop in usage (an early reset) restarts the curve from that point.
-func measuredCurve(samples []Reading, start, end, now time.Time) []Pt {
+func measuredCurve(samples []Reading, start, end, now time.Time, pick limitPick) []Pt {
 	var pts []Pt
 	for _, s := range samples {
-		if s.Week == nil || s.T < start.Unix() || s.T > now.Unix() {
+		l := pick(s)
+		if l == nil || s.T < start.Unix() || s.T > now.Unix() {
 			continue
 		}
-		if s.Week.ResetsAt != 0 && abs64(s.Week.ResetsAt-end.Unix()) > 3600 {
+		if l.ResetsAt != 0 && abs64(l.ResetsAt-end.Unix()) > 3600 {
 			continue // belongs to a different window
 		}
-		pts = append(pts, Pt{T: s.T, P: s.Week.Pct})
+		pts = append(pts, Pt{T: s.T, P: l.Pct})
 	}
 	sort.Slice(pts, func(i, j int) bool { return pts[i].T < pts[j].T })
 	var out []Pt
@@ -237,6 +298,16 @@ func thin(c []Pt, n int) []Pt {
 
 // buildForecast is pure so it can be tested without any of the app around it.
 func buildForecast(samples []Reading, events []TokenEvent, end, now time.Time) Forecast {
+	return buildForecastFor(samples, events, events, end, now, pickWeek)
+}
+
+// buildScopedForecast forecasts a per-model limit such as "Fable". Usual hours
+// come from all activity; only that model's activity fills in the start of the week.
+func buildScopedForecast(samples []Reading, events []TokenEvent, name string, end, now time.Time) Forecast {
+	return buildForecastFor(samples, events, eventsForLimit(events, name), end, now, pickScoped(name))
+}
+
+func buildForecastFor(samples []Reading, shapeEvents, events []TokenEvent, end, now time.Time, pick limitPick) Forecast {
 	start := end.Add(-week)
 	f := Forecast{
 		Status: "nodata", Confidence: "low", Now: now.Unix(),
@@ -246,16 +317,18 @@ func buildForecast(samples []Reading, events []TokenEvent, end, now time.Time) F
 	if now.Before(start) {
 		f.EvenPace = 0
 	}
-	shape := buildShape(events, now)
+	shape := buildShape(shapeEvents, now)
 	f.ShapeSource = shape.source
 	f.UnitsCum = cumulativeUnits(shape, now, end)
+	f.Gaps = []Gap{}
 
-	measured := measuredCurve(samples, start, end, now)
+	measured := measuredCurve(samples, start, end, now, pick)
 	f.MeasuredN = len(measured)
 	if len(measured) == 0 {
-		f.LastWk = lastWeekCurve(samples, events, start, 0)
+		f.LastWk = lastWeekCurve(samples, events, start, 0, pick)
 		return f
 	}
+	f.Gaps = findGaps(measured)
 	f.Curve = thin(withBackfill(measured, events, start), 400)
 	f.Pct = measured[len(measured)-1].P
 	f.PaceDelta = f.Pct - f.EvenPace
@@ -263,7 +336,7 @@ func buildForecast(samples []Reading, events []TokenEvent, end, now time.Time) F
 	if days := remainingHours / 24; days > 0 {
 		f.PerDayBudget = math.Max(0, 100-f.Pct) / days
 	}
-	f.LastWk = lastWeekCurve(samples, events, start, f.Pct/math.Max(windowWeight(events, start, now), 1))
+	f.LastWk = lastWeekCurve(samples, events, start, f.Pct/math.Max(windowWeight(events, start, now), 1), pick)
 
 	if f.Pct >= 100 {
 		f.Status = "exhausted"
@@ -285,8 +358,17 @@ func buildForecast(samples []Reading, events []TokenEvent, end, now time.Time) F
 		dayAgo := now.Add(-24 * time.Hour)
 		f.Last24h = math.Max(0, f.Pct-curveAt(f.Curve, dayAgo.Unix()))
 		f.HasRecent = true
-		if u := shape.units(dayAgo, now); u > 0.5 {
-			kRecent := f.Last24h / u
+		// If 24 hours ago falls inside a gap, when that usage happened is
+		// unknown. Measure the recent pace from the last real reading before it.
+		from, used := dayAgo, f.Last24h
+		for _, g := range f.Gaps {
+			if g.From < dayAgo.Unix() && dayAgo.Unix() < g.To {
+				from, used = time.Unix(g.From, 0), math.Max(0, f.Pct-g.PFrom)
+				f.RecentEst = true
+			}
+		}
+		if u := shape.units(from, now); u > 0.5 {
+			kRecent := used / u
 			k = 0.5*kWeek + 0.5*kRecent
 			kLow = math.Min(kWeek, kRecent)
 			kHigh = math.Max(kWeek, kRecent)
@@ -404,11 +486,11 @@ func windowWeight(events []TokenEvent, a, b time.Time) float64 {
 // lastWeekCurve returns the previous window shifted onto this one, for comparison.
 // Measured readings are used if they exist; otherwise it is estimated from local
 // activity at this week's rate (pctPerWeight).
-func lastWeekCurve(samples []Reading, events []TokenEvent, thisStart time.Time, pctPerWeight float64) []Pt {
+func lastWeekCurve(samples []Reading, events []TokenEvent, thisStart time.Time, pctPerWeight float64, pick limitPick) []Pt {
 	prevStart := thisStart.Add(-week)
 	prevEnd := thisStart
 	shift := int64(week.Seconds())
-	if m := measuredCurve(samples, prevStart, prevEnd, prevEnd); len(m) >= 3 {
+	if m := measuredCurve(samples, prevStart, prevEnd, prevEnd, pick); len(m) >= 3 {
 		out := make([]Pt, 0, len(m))
 		for _, p := range m {
 			out = append(out, Pt{T: p.T + shift, P: p.P})

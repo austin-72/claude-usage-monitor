@@ -18,7 +18,7 @@ func seedDemo(a *App, scenario string) {
 		target = 78
 	}
 	rng := rand.New(rand.NewSource(7))
-	models := []string{"claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+	models := []string{"claude-fable-5-2", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
 	projects := []string{`C:\Users\demo\source\harbor-api`, `C:\Users\demo\source\harbor-api`, `C:\Users\demo\source\site-rebuild`, `C:\Users\demo\Documents\thesis-notes`, `C:\Users\demo\source\tally`}
 	var events []TokenEvent
 	for t := now.Add(-5 * week); t.Before(now); t = t.Add(time.Duration(4+rng.Intn(18)) * time.Minute) {
@@ -70,29 +70,46 @@ func seedDemo(a *App, scenario string) {
 			top = wEnd
 			peak = []float64{0, 82, 100}[w]
 		}
-		var wTotal float64
+		// The Fable limit fills at its own rate, from Fable activity only.
+		fablePeak := map[string]float64{"safe": 30, "tight": 50, "over": 92, "out": 85}[scenario]
+		if w > 0 {
+			fablePeak = peak * 0.8
+		}
+		var wTotal, wFable float64
 		for _, e := range events {
 			if e.T >= wStart.Unix() && e.T < top.Unix() {
 				wTotal += e.Weight()
+				if modelMatches(e.Model, "Fable") {
+					wFable += e.Weight()
+				}
 			}
 		}
 		if wTotal == 0 {
 			continue
 		}
 		evIdx := 0
-		var cum float64
+		var cum, cumFable float64
 		for t := wStart.Add(15 * time.Minute); t.Before(top) || t.Equal(top); t = t.Add(30 * time.Minute) {
 			for evIdx < len(events) && events[evIdx].T <= t.Unix() {
 				if events[evIdx].T >= wStart.Unix() {
 					cum += events[evIdx].Weight()
+					if modelMatches(events[evIdx].Model, "Fable") {
+						cumFable += events[evIdx].Weight()
+					}
 				}
 				evIdx++
 			}
+			// The monitor "wasn't running" for part of this week's second day.
+			if off := t.Sub(wStart); w == 0 && off > 33*time.Hour && off < 47*time.Hour {
+				continue
+			}
 			pct := math.Min(100, math.Floor(peak*cum/wTotal))
+			fable := math.Min(100, math.Floor(fablePeak*cumFable/math.Max(wFable, 1)))
 			a.samples.samples = append(a.samples.samples, Reading{
-				T:    t.Unix(),
-				Week: &Limit{Pct: pct, ResetsAt: wEnd.Unix()},
-				Plan: "max", Source: "demo",
+				T:      t.Unix(),
+				Week:   &Limit{Pct: pct, ResetsAt: wEnd.Unix()},
+				Scoped: []NamedLimit{{Name: "Fable", Limit: Limit{Pct: fable, ResetsAt: wEnd.Unix()}}},
+				Plan:   "max", Source: "demo",
 			})
 		}
 	}
@@ -100,10 +117,6 @@ func seedDemo(a *App, scenario string) {
 	last.T = now.Unix()
 	last.Week.Pct = target
 	last.Session = &Limit{Pct: 46, ResetsAt: now.Add(2*time.Hour + 18*time.Minute).Unix()}
-	last.Scoped = []NamedLimit{
-		{Name: "Sonnet", Limit: Limit{Pct: 31, ResetsAt: end.Unix()}},
-		{Name: "Fable", Limit: Limit{Pct: 12, ResetsAt: end.Unix()}},
-	}
 	used, lim := 0.0, 5000.0
 	last.Extra = &ExtraUsage{Enabled: true, Used: &used, Limit: &lim, Currency: "USD"}
 }

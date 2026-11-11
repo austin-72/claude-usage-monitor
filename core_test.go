@@ -401,3 +401,83 @@ func TestTrayIconRendersLegibly(t *testing.T) {
 		}
 	}
 }
+
+func TestResetTimeJitterIsRemoved(t *testing.T) {
+	a, _ := parseGetUsage([]byte(`{"session":{"total_cost_usd":0,"model_usage":{}},"rate_limits_available":true,"rate_limits":{"seven_day":{"utilization":29,"resets_at":"2026-11-14T20:59:59.640Z"}}}`), time.Now())
+	b, _ := parseGetUsage([]byte(`{"session":{"total_cost_usd":0,"model_usage":{}},"rate_limits_available":true,"rate_limits":{"seven_day":{"utilization":29,"resets_at":"2026-11-14T21:00:00.120Z"}}}`), time.Now())
+	if a == nil || b == nil || a.Week.ResetsAt != b.Week.ResetsAt || a.Week.ResetsAt != 1794690000 {
+		t.Fatalf("%+v %+v", a, b)
+	}
+}
+
+func TestGapsAreFoundAndRecentPaceAvoidsGuessing(t *testing.T) {
+	loc := chicago(t)
+	end := time.Date(2026, 11, 14, 15, 0, 0, 0, loc)
+	start := end.Add(-week)
+	now := start.Add(78 * time.Hour)
+	var s []Reading
+	add := func(h float64, p float64) {
+		s = append(s, Reading{T: start.Add(time.Duration(h * float64(time.Hour))).Unix(), Week: &Limit{Pct: p, ResetsAt: end.Unix()}})
+	}
+	for h := 0.5; h <= 44; h += 0.5 { // steady to 31%, then the monitor is off
+		add(h, 31*h/44)
+	}
+	add(77, 88) // back on 33 hours later
+	add(78, 88)
+	f := buildForecast(s, nil, end, now)
+	if len(f.Gaps) != 1 || f.Gaps[0].PFrom != 31 || f.Gaps[0].PTo != 88 {
+		t.Fatalf("gaps %+v", f.Gaps)
+	}
+	if f.Gaps[0].To-f.Gaps[0].From != 33*3600 {
+		t.Errorf("gap length %d", f.Gaps[0].To-f.Gaps[0].From)
+	}
+	if !f.RecentEst {
+		t.Error("24 hours ago is inside the gap, so the recent figure is an estimate")
+	}
+	// Recent pace is measured from the last real reading: 57 points in 34 hours.
+	// Week pace is 88 in 78 hours. The forecast pace is their average.
+	want := 0.5*88.0/78 + 0.5*57.0/34
+	if math.Abs(f.K-want) > 0.001 {
+		t.Errorf("k = %.4f, want %.4f", f.K, want)
+	}
+}
+
+func TestScopedForecastAndHeadline(t *testing.T) {
+	loc := chicago(t)
+	end := time.Date(2026, 11, 14, 15, 0, 0, 0, loc)
+	start := end.Add(-week)
+	now := start.Add(84 * time.Hour)
+	mk := func(weekPct, fablePct float64) []Reading {
+		var s []Reading
+		for h := 1; h <= 84; h++ {
+			fr := float64(h) / 84
+			s = append(s, Reading{T: start.Add(time.Duration(h) * time.Hour).Unix(),
+				Week:   &Limit{Pct: weekPct * fr, ResetsAt: end.Unix()},
+				Scoped: []NamedLimit{{Name: "Fable", Limit: Limit{Pct: fablePct * fr, ResetsAt: end.Unix()}}}})
+		}
+		return s
+	}
+	check := func(weekPct, fablePct float64, wantHead string) {
+		s := mk(weekPct, fablePct)
+		week := buildForecast(s, nil, end, now)
+		sc, sec, head := scopedForecasts(s, nil, &s[len(s)-1], week, end, now)
+		if len(sc) != 1 || sec != "Fable" || head != wantHead {
+			t.Errorf("week %.0f fable %.0f: scoped %d secondary %q headline %q, want %q", weekPct, fablePct, len(sc), sec, head, wantHead)
+		}
+	}
+	check(40, 30, "")      // both last
+	check(40, 80, "Fable") // only Fable runs out
+	check(80, 60, "")      // Fable also runs out (120%), but overall goes first
+	check(60, 90, "Fable") // both run out, Fable first
+	check(100, 100, "")    // overall used up outranks everything
+
+	s := mk(40, 80)
+	g := buildScopedForecast(s, nil, "Fable", end, now)
+	// 80% in half a week: runs out at hour 105, as for the overall limit.
+	if g.Status != "over" || abs64(g.RunoutLikely-start.Add(105*time.Hour).Unix()) > 700 {
+		t.Errorf("fable %s runout %d", g.Status, g.RunoutLikely)
+	}
+	if n := buildScopedForecast(s, nil, "Opus", end, now); n.Status != "nodata" {
+		t.Errorf("unknown limit: %s", n.Status)
+	}
+}

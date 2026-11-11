@@ -5,15 +5,17 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.1.0"
 
 // App ties the pieces together.
 type App struct {
@@ -48,6 +50,13 @@ type alertState struct {
 	Fired         []int `json:"fired"`
 	ForecastFired bool  `json:"forecastFired"`
 	SessionWindow int64 `json:"sessionWindow"`
+	// Per-model limits such as Fable, by name.
+	Scoped map[string]*scopedAlert `json:"scoped,omitempty"`
+}
+
+type scopedAlert struct {
+	Fired         []int `json:"fired"`
+	ForecastFired bool  `json:"forecastFired"`
 }
 
 func newApp(demo string) (*App, error) {
@@ -243,8 +252,11 @@ func (a *App) fireAlerts(v *Reading) {
 	f := st.Forecast
 	a.mu.Lock()
 	changed := false
-	newWindow := a.alerts.Window != 0 && a.alerts.Window != f.WindowEnd
-	if a.alerts.Window != f.WindowEnd {
+	// A real new week moves the reset by days; anything under 12 hours is the
+	// same week reported slightly differently.
+	moved := abs64(a.alerts.Window-f.WindowEnd) > 12*3600
+	newWindow := a.alerts.Window != 0 && moved
+	if a.alerts.Window == 0 || moved {
 		a.alerts = alertState{Window: f.WindowEnd, SessionWindow: a.alerts.SessionWindow}
 		changed = true
 	}
@@ -274,6 +286,43 @@ func (a *App) fireAlerts(v *Reading) {
 		send = append(send, [2]string{"You're on course to run out early",
 			"At this pace, weekly usage runs out around " + time.Unix(f.RunoutLikely, 0).Format("Monday 3 PM") +
 				", before the reset " + time.Unix(f.WindowEnd, 0).Format("Monday at 3:04 PM") + "."})
+	}
+	resetText := "It resets " + time.Unix(f.WindowEnd, 0).Format("Monday at 3:04 PM") + "."
+	scopedState := func(name string) *scopedAlert {
+		if a.alerts.Scoped == nil {
+			a.alerts.Scoped = map[string]*scopedAlert{}
+		}
+		if a.alerts.Scoped[name] == nil {
+			a.alerts.Scoped[name] = &scopedAlert{}
+		}
+		return a.alerts.Scoped[name]
+	}
+	for _, n := range v.Scoped {
+		sa := scopedState(n.Name)
+		top := -1
+		for _, th := range c.Alerts {
+			if n.Pct >= float64(th) && !containsInt(sa.Fired, th) {
+				sa.Fired = append(sa.Fired, th)
+				changed = true
+				if th > top {
+					top = th
+				}
+			}
+		}
+		if top >= 0 && !newWindow {
+			send = append(send, [2]string{fmt.Sprintf("%d%% of your %s usage is gone", int(n.Pct), n.Name), resetText})
+		}
+	}
+	for _, sf := range st.Scoped {
+		sa := scopedState(sf.Name)
+		g := sf.Forecast
+		if c.AlertForecast && !sa.ForecastFired && g.Status == "over" && g.Confidence != "low" && g.RunoutLikely != 0 {
+			sa.ForecastFired = true
+			changed = true
+			send = append(send, [2]string{"You're on course to run out of " + sf.Name + " early",
+				"At this pace, " + sf.Name + " usage runs out around " + time.Unix(g.RunoutLikely, 0).Format("Monday 3 PM") +
+					". Other models keep working until your overall limit. " + resetText})
+		}
 	}
 	if c.AlertSession && v.Session != nil && v.Session.Pct >= 90 && v.Session.ResetsAt != a.alerts.SessionWindow {
 		a.alerts.SessionWindow = v.Session.ResetsAt
@@ -307,6 +356,7 @@ func (a *App) publishTray() {
 	s := a.State()
 	pct := -1
 	tip := "Claude Usage Monitor: waiting for data"
+	status := s.Forecast.Status
 	if s.Limits.Week != nil {
 		pct = int(s.Limits.Week.Pct)
 		tip = fmt.Sprintf("Weekly usage %d%%", pct)
@@ -316,23 +366,88 @@ func (a *App) publishTray() {
 			tip += fmt.Sprintf(", heading for about %d%%", int(minf(s.Forecast.FinalLikely, 100)))
 		}
 	}
-	setTrayStatus(pct, s.Forecast.Status, tip)
+	for _, sf := range s.Scoped {
+		g := sf.Forecast
+		if g.Status == "nodata" {
+			continue
+		}
+		tip += fmt.Sprintf("\n%s %d%%", sf.Name, int(g.Pct))
+		if g.RunoutLikely != 0 {
+			tip += ", runs out " + time.Unix(g.RunoutLikely, 0).Format("Mon 3 PM")
+		}
+		if sf.Name == s.Headline {
+			status = g.Status // the icon takes the colour of whichever limit is hit first
+		}
+	}
+	setTrayStatus(pct, status, tip)
 }
 
 // State is everything the window shows.
 type State struct {
-	Version   string   `json:"version"`
-	Demo      bool     `json:"demo"`
-	Now       int64    `json:"now"`
-	Limits    Limits   `json:"limits"`
-	Forecast  Forecast `json:"forecast"`
-	Stats     Stats    `json:"stats"`
-	Config    Config   `json:"config"`
-	Check     Check    `json:"check"`
-	Schedule  Schedule `json:"schedule"`
-	Autostart bool     `json:"autostart"`
-	Projects  []string `json:"projects"`
-	Home      string   `json:"home"`
+	Version  string   `json:"version"`
+	Demo     bool     `json:"demo"`
+	Now      int64    `json:"now"`
+	Limits   Limits   `json:"limits"`
+	Forecast Forecast `json:"forecast"`
+	// Scoped holds a forecast for each per-model limit, most at risk first.
+	Scoped    []ScopedForecast `json:"scopedForecasts"`
+	Secondary string           `json:"secondary"` // the one drawn beside the overall limit
+	Headline  string           `json:"headline"`  // the limit hit first: "" is the overall one
+	Stats     Stats            `json:"stats"`
+	Config    Config           `json:"config"`
+	Check     Check            `json:"check"`
+	Schedule  Schedule         `json:"schedule"`
+	Autostart bool             `json:"autostart"`
+	Projects  []string         `json:"projects"`
+	Home      string           `json:"home"`
+}
+
+type ScopedForecast struct {
+	Name     string   `json:"name"`
+	Forecast Forecast `json:"forecast"`
+}
+
+// riskKey orders forecasts by how soon the limit is hit: lower is sooner.
+func riskKey(f Forecast) int64 {
+	switch {
+	case f.Status == "exhausted":
+		return 0
+	case f.Status == "over" && f.RunoutLikely != 0:
+		return f.RunoutLikely
+	default:
+		return math.MaxInt64 - int64(f.FinalLikely*1000) - 1
+	}
+}
+
+// scopedForecasts builds a forecast for each per-model limit in the latest
+// reading and decides which limit the headline should be about.
+func scopedForecasts(samples []Reading, events []TokenEvent, latest *Reading, week Forecast, end, now time.Time) (out []ScopedForecast, secondary, headline string) {
+	out = []ScopedForecast{}
+	if latest == nil {
+		return
+	}
+	for _, n := range latest.Scoped {
+		sEnd := end
+		if n.ResetsAt > now.Unix() {
+			sEnd = time.Unix(n.ResetsAt, 0).In(now.Location())
+		}
+		out = append(out, ScopedForecast{Name: n.Name, Forecast: buildScopedForecast(samples, events, n.Name, sEnd, now)})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return riskKey(out[i].Forecast) < riskKey(out[j].Forecast) })
+	for _, sf := range out {
+		if sf.Forecast.Status == "nodata" {
+			continue
+		}
+		if secondary == "" && abs64(sf.Forecast.WindowEnd-week.WindowEnd) <= 3600 {
+			secondary = sf.Name
+		}
+		g := sf.Forecast
+		hit := g.Status == "exhausted" || (g.Status == "over" && g.RunoutLikely != 0)
+		if headline == "" && hit && week.Status != "exhausted" && riskKey(g) < riskKey(week) {
+			headline = sf.Name
+		}
+	}
+	return
 }
 
 type Limits struct {
@@ -384,9 +499,17 @@ func (a *App) buildState() *State {
 	end, source := windowEndFor(cfg, latest, now)
 	configured := nextScheduledReset(cfg, now)
 	f := buildForecast(samples, events, end, now)
+	scoped, secondary, headline := scopedForecasts(samples, events, latest, f, end, now)
+	var sec *ScopedForecast
+	for i := range scoped {
+		if scoped[i].Name == secondary {
+			sec = &scoped[i]
+		}
+	}
 	s := &State{
 		Version: appVersion, Demo: a.demo, Now: now.Unix(), Config: cfg, Forecast: f,
-		Stats:     buildStats(samples, events, f, now),
+		Scoped: scoped, Secondary: secondary, Headline: headline,
+		Stats:     buildStats(samples, events, f, sec, now),
 		Schedule:  Schedule{ResetAt: end.Unix(), Source: source, Configured: configured.Unix()},
 		Limits:    Limits{Scoped: []NamedLimit{}},
 		Projects:  a.index.RecentProjects(12),

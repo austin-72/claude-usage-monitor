@@ -117,7 +117,7 @@ func (w *rawWindow) limit() *Limit {
 	l := &Limit{Pct: *w.Utilization}
 	if w.ResetsAt != nil {
 		if t, err := time.Parse(time.RFC3339, *w.ResetsAt); err == nil {
-			l.ResetsAt = t.Unix()
+			l.ResetsAt = roundToMinute(t.Unix())
 		}
 	}
 	return l

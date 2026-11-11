@@ -19,7 +19,11 @@ type DayStat struct {
 	Pct      float64 `json:"pct"` // points used that day
 	PctEst   bool    `json:"pctEst"`
 	Future   bool    `json:"future"`
-	Today    bool    `json:"today"`
+	// The per-model limit shown beside the overall one (for example Fable).
+	ScopedPct    float64 `json:"scopedPct"`    // points of that limit used that day
+	ScopedTokens int64   `json:"scopedTokens"` // that model's tokens in Claude Code here
+	Gap          bool    `json:"gap"`          // part of the day wasn't measured
+	Today        bool    `json:"today"`
 }
 
 type ShareRow struct {
@@ -41,6 +45,7 @@ type PastWindow struct {
 }
 
 type Stats struct {
+	ScopedName   string       `json:"scopedName,omitempty"`
 	Days         []DayStat    `json:"days"`
 	Heat         [7][24]int64 `json:"heat"` // tokens by weekday and hour, last 4 weeks
 	HeatMax      int64        `json:"heatMax"`
@@ -72,17 +77,21 @@ func prettyModel(m string) string {
 	return name + " " + s[2]
 }
 
-func buildStats(samples []Reading, events []TokenEvent, f Forecast, now time.Time) Stats {
+func buildStats(samples []Reading, events []TokenEvent, f Forecast, sec *ScopedForecast, now time.Time) Stats {
 	st := Stats{Models: []ShareRow{}, Projects: []ShareRow{}, Sessions: []ShareRow{}, Past: []PastWindow{}, Days: []DayStat{}}
+	if sec != nil {
+		st.ScopedName = sec.Name
+	}
 	loc := now.Location()
 	start, end := time.Unix(f.WindowStart, 0).In(loc), time.Unix(f.WindowEnd, 0).In(loc)
 
 	// One bar per calendar day. A window that starts and ends mid-day touches
 	// eight dates, with the reset day appearing at both ends.
 	type dayAcc struct {
-		a, b   time.Time
-		tokens int64
-		reqs   int
+		a, b      time.Time
+		tokens    int64
+		reqs      int
+		scopedTok int64
 	}
 	var days []dayAcc
 	for a := start; a.Before(end); {
@@ -125,6 +134,9 @@ func buildStats(samples []Reading, events []TokenEvent, f Forecast, now time.Tim
 			if e.T >= days[i].a.Unix() && e.T < days[i].b.Unix() {
 				days[i].tokens += e.Tokens()
 				days[i].reqs++
+				if sec != nil && modelMatches(e.Model, sec.Name) {
+					days[i].scopedTok += e.Tokens()
+				}
 				break
 			}
 		}
@@ -198,6 +210,22 @@ func buildStats(samples []Reading, events []TokenEvent, f Forecast, now time.Tim
 			}
 			d.Pct = maxf(0, curveAt(f.Curve, hi.Unix())-curveAt(f.Curve, a.Unix()))
 			d.PctEst = f.Curve[0].Est && firstMeasured(f.Curve) > a.Unix()
+		}
+		d.ScopedTokens = day.scopedTok
+		if !d.Future {
+			hi := b
+			if hi.After(now) {
+				hi = now
+			}
+			if sec != nil && len(sec.Forecast.Curve) > 0 {
+				c := sec.Forecast.Curve
+				d.ScopedPct = maxf(0, curveAt(c, hi.Unix())-curveAt(c, a.Unix()))
+			}
+			for _, g := range f.Gaps {
+				if g.From < hi.Unix() && g.To > a.Unix() {
+					d.Gap = true
+				}
+			}
 		}
 		st.Days = append(st.Days, d)
 	}

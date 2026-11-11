@@ -7,12 +7,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"unsafe"
 
 	"github.com/jchv/go-webview2/internal/w32"
 	"golang.org/x/sys/windows"
 )
+
+// heldDataPaths keeps data-path buffers reachable forever; see Embed.
+var heldDataPaths []*uint16
 
 type Chromium struct {
 	hwnd                  uintptr
@@ -84,7 +88,18 @@ func (e *Chromium) Embed(hwnd uintptr) bool {
 		dataPath = filepath.Join(os.Getenv("AppData"), currentExeName)
 	}
 
-	res, err := createCoreWebView2EnvironmentWithOptions(nil, windows.StringToUTF16Ptr(dataPath), 0, e.envCompleted)
+	// The loader is called through a path the Go runtime can't see into, so the
+	// path buffer must be held for the life of the program. Without this the
+	// garbage collector can reuse it mid-call and WebView2 receives a garbled
+	// folder name ("can't read and write to its data directory").
+	dataPathPtr, err := windows.UTF16PtrFromString(dataPath)
+	if err != nil {
+		log.Printf("Bad WebView2 data path: %v", err)
+		return false
+	}
+	heldDataPaths = append(heldDataPaths, dataPathPtr)
+	res, err := createCoreWebView2EnvironmentWithOptions(nil, dataPathPtr, 0, e.envCompleted)
+	runtime.KeepAlive(dataPathPtr)
 	if err != nil {
 		log.Printf("Error calling Webview2Loader: %v", err)
 		return false

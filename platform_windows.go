@@ -64,15 +64,17 @@ var (
 )
 
 const (
-	wmClose     = 0x0010
-	wmDestroy   = 0x0002
-	wmSetIcon   = 0x0080
-	wmCommand   = 0x0111
-	wmApp       = 0x8000
-	wmTray      = wmApp + 1
-	wmLButtonUp = 0x0202
-	wmRButtonUp = 0x0205
-	wmNull      = 0x0000
+	wmClose      = 0x0010
+	wmSysCommand = 0x0112
+	scMinimize   = 0xF020
+	wmDestroy    = 0x0002
+	wmSetIcon    = 0x0080
+	wmCommand    = 0x0111
+	wmApp        = 0x8000
+	wmTray       = wmApp + 1
+	wmLButtonUp  = 0x0202
+	wmRButtonUp  = 0x0205
+	wmNull       = 0x0000
 
 	swHide    = 0
 	swShow    = 5
@@ -192,6 +194,8 @@ var ui struct {
 	useWeb    bool
 	showCh    chan struct{}
 	quitting  atomic.Bool
+	minToTray atomic.Bool
+	hinted    atomic.Bool
 	taskbar   uint32
 	lastPct   int
 	lastState string
@@ -259,6 +263,7 @@ func runUI(a *App, url string, startInTray bool) {
 	ui.url, ui.app = url, a
 	ui.showCh = make(chan struct{}, 1)
 	ui.topmost = a.config().AlwaysOnTop
+	ui.minToTray.Store(a.config().MinimizeToTray)
 	ui.lastPct = -1
 
 	_, err := webviewloader.GetInstalledVersion()
@@ -317,10 +322,17 @@ func createWindow() {
 	ui.mu.Unlock()
 	view.SetSize(dpiScale(760), dpiScale(520), webview2.HintMin)
 
-	// Closing the window hides it to the tray instead of quitting.
+	// Closing the window hides it to the tray instead of quitting, and so does
+	// minimizing it when that setting is on.
 	cb := syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 		if msg == wmClose && !ui.quitting.Load() {
 			procShowWindow.Call(h, swHide)
+			go trayHint()
+			return 0
+		}
+		if msg == wmSysCommand && wp&0xFFF0 == scMinimize && ui.minToTray.Load() && !ui.quitting.Load() {
+			procShowWindow.Call(h, swHide)
+			go trayHint()
 			return 0
 		}
 		r, _, _ := procCallWindowProcW.Call(ui.oldProc, h, msg, wp, lp)
@@ -367,6 +379,33 @@ func uiShow() {
 	case ui.showCh <- struct{}{}:
 	default:
 	}
+}
+
+// uiHide sends the window to the tray; the tray icon brings it back.
+func uiHide() {
+	ui.mu.Lock()
+	view, hwnd := ui.view, ui.hwnd
+	ui.mu.Unlock()
+	if view == nil {
+		return
+	}
+	view.Dispatch(func() { procShowWindow.Call(hwnd, swHide) })
+	go trayHint()
+}
+
+func uiSetMinToTray(on bool) { ui.minToTray.Store(on) }
+
+// trayHint says where the window went, the first time it is ever hidden.
+func trayHint() {
+	if !ui.hinted.CompareAndSwap(false, true) {
+		return
+	}
+	marker := filepath.Join(dataDir(), "tray-hint-shown")
+	if fileExists(marker) {
+		return
+	}
+	_ = os.WriteFile(marker, nil, 0o600)
+	notify("Still running in the tray", "Click the tray icon to open Claude Usage Monitor again. Right-click it to quit.")
 }
 
 func uiQuit() {
