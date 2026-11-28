@@ -126,6 +126,13 @@ func (s *server) routes() http.Handler {
 		s.app.requestRefresh()
 		writeOK(w, map[string]bool{"ok": true})
 	}))
+	api("/api/login", s.post(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.app.startLogin(); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeOK(w, map[string]bool{"ok": true})
+	}))
 	api("/api/config", s.post(s.handleConfig))
 	api("/api/window", s.post(s.handleWindow))
 	api("/api/open", s.post(s.handleOpen))
@@ -152,11 +159,22 @@ func (s *server) routes() http.Handler {
 	api("/api/events", s.handleEvents)
 	api("/api/chats", s.handleChats)
 	api("/api/chat/view", s.handleChatView)
-	api("/api/chat/new", s.post(s.handleChatNew))
-	api("/api/chat/options", s.post(s.handleChatOptions))
-	api("/api/chat/send", s.post(s.handleChatSend))
+	// With chat turned off in Settings, nothing here can start Claude Code.
+	chat := func(fn func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
+		return s.post(func(w http.ResponseWriter, r *http.Request) {
+			if !s.app.config().ChatEnabled {
+				writeErr(w, http.StatusForbidden, "Chat is turned off in Settings")
+				return
+			}
+			fn(w, r)
+		})
+	}
+	api("/api/chat/new", chat(s.handleChatNew))
+	api("/api/chat/options", chat(s.handleChatOptions))
+	api("/api/chat/send", chat(s.handleChatSend))
 	api("/api/chat/stop", s.post(s.handleChatStop))
-	api("/api/chat/answer", s.post(s.handleChatAnswer))
+	api("/api/chat/queued", chat(s.handleChatQueued))
+	api("/api/chat/answer", chat(s.handleChatAnswer))
 	api("/api/chat/delete", s.post(s.handleChatDelete))
 	return s.guard(mux)
 }
@@ -241,6 +259,9 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	uiSetTopmost(body.Config.AlwaysOnTop)
 	uiSetMinToTray(body.Config.MinimizeToTray)
+	if !body.Config.ChatEnabled {
+		s.app.chats.Shutdown() // stops any Claude Code the chat box started
+	}
 	s.app.requestRefresh()
 	writeOK(w, s.app.State())
 }
@@ -390,11 +411,12 @@ func (s *server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID   string `json:"id"`
 		Text string `json:"text"`
+		Mode string `json:"mode"` // while Claude is replying: queue or steer
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.app.chats.Send(body.ID, body.Text); err != nil {
+	if err := s.app.chats.Send(body.ID, body.Text, body.Mode); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -409,6 +431,25 @@ func (s *server) handleChatStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.app.chats.Stop(body.ID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]bool{"ok": true})
+}
+
+// handleChatQueued sends a queued message now, or drops it.
+func (s *server) handleChatQueued(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Msg    string `json:"msg"`
+		Action string `json:"action"` // send or remove
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Action == "remove" {
+		s.app.chats.Unqueue(body.ID, body.Msg)
+	} else if err := s.app.chats.SendQueued(body.ID, body.Msg); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

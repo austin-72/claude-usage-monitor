@@ -21,7 +21,7 @@ Closing or minimizing the window, or pressing **Hide to tray**, keeps the monito
 - **What-if slider:** see how using Claude more or less changes the outcome.
 - **Statistics:** points per day, hour-of-week heatmap, split by model, project and conversation, and past weeks. Export to CSV.
 - **Every meter Claude Code reports:** weekly, 5-hour session, per-model weekly limits and extra usage.
-- **Chat:** real Claude Code in any folder, with model, effort and permission choices, Allow/Deny prompts, Stop, slash commands and saved conversations.
+- **Chat:** real Claude Code in any folder, with model, effort and permission choices, Allow/Deny prompts, Stop, slash commands and saved conversations. While Claude works you can keep typing: Enter queues a message for when the reply ends, Ctrl+Enter sends it now so Claude reads it at its next step.
 - **Notifications:** usage thresholds, on course to run out, session nearly full, and week reset.
 - **Tray and small meter:** a live percentage in the tray and a small always-on-top window.
 - **Start with Windows:** off until you turn it on in Settings.
@@ -48,7 +48,7 @@ Claude Code answers a usage check without involving a model. The monitor starts 
 
 If Claude Code ever reports model activity or spending during a check, the monitor rejects the reading and pauses checks until you press Refresh.
 
-Only the chat box sends anything to a model, and only when you press Send.
+Only the chat box sends anything to a model, and only when you press Send, Queue or Send now.
 
 The monitor never reads your Claude sign-in tokens. Statistics read only token counts from Claude Code's history in `%USERPROFILE%\.claude\projects`. Your readings and chats stay in `%LOCALAPPDATA%\ClaudeUsageMonitor`.
 

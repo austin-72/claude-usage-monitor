@@ -66,7 +66,7 @@ type chatProc struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	writeMu sync.Mutex
-	busy    bool
+	busy    bool // true while any message handed to Claude Code is unanswered
 	opts    string
 	stopped bool
 	current string // id of the assistant message being streamed
@@ -74,6 +74,16 @@ type chatProc struct {
 	tools   map[string]string
 	stderr  *tailBuffer
 	lastUse time.Time
+	// sent holds messages handed to Claude Code that haven't been answered yet,
+	// oldest first. Claude Code reads a message sent mid-reply at its next step,
+	// or answers it in a turn of its own if no step is left.
+	sent []*sentMsg
+}
+
+type sentMsg struct {
+	msg   ChatMsg
+	read  bool // Claude Code echoed it back: it is in the conversation now
+	shown bool // it is in the transcript
 }
 
 // ChatManager runs Claude Code conversations through its documented stream mode.
@@ -83,6 +93,7 @@ type ChatManager struct {
 	chats   map[string]*Chat
 	procs   map[string]*chatProc
 	pending map[string]*pendingPerm
+	queued  map[string][]ChatMsg // per chat: held here, sent when the reply ends
 	emit    func(kind string, data any)
 	claude  func() (string, error)
 	onTurn  func()
@@ -90,7 +101,7 @@ type ChatManager struct {
 
 func newChatManager(dir string, emit func(string, any), claude func() (string, error), onTurn func()) *ChatManager {
 	m := &ChatManager{dir: dir, chats: map[string]*Chat{}, procs: map[string]*chatProc{},
-		pending: map[string]*pendingPerm{}, emit: emit, claude: claude, onTurn: onTurn}
+		pending: map[string]*pendingPerm{}, queued: map[string][]ChatMsg{}, emit: emit, claude: claude, onTurn: onTurn}
 	_ = os.MkdirAll(dir, 0o700)
 	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
 	for _, p := range files {
@@ -130,6 +141,8 @@ type ChatView struct {
 	Chat    *Chat          `json:"chat"`
 	Busy    bool           `json:"busy"`
 	Pending []*pendingPerm `json:"pending"`
+	Queued  []ChatMsg      `json:"queued"`
+	Waiting []ChatMsg      `json:"waiting"`
 }
 
 func (m *ChatManager) View(id string) (*ChatView, error) {
@@ -140,6 +153,7 @@ func (m *ChatManager) View(id string) (*ChatView, error) {
 		return nil, errors.New("that conversation no longer exists")
 	}
 	v := &ChatView{Chat: c, Pending: []*pendingPerm{}}
+	v.Queued, v.Waiting = m.queueLists(id)
 	if p := m.procs[id]; p != nil {
 		v.Busy = p.busy
 	}
@@ -199,7 +213,7 @@ func (c *Chat) optionKey() string {
 
 func chatArgs(c *Chat) []string {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"}
+		"--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"}
 	if c.Model != "" {
 		args = append(args, "--model", c.Model)
 	}
@@ -270,7 +284,10 @@ func (p *chatProc) writeJSON(v any) error {
 }
 
 // Send delivers a message. This is the only part of the app that uses plan usage.
-func (m *ChatManager) Send(id, text string) error {
+// While Claude is replying, mode "queue" holds the message until the reply
+// ends; anything else steers: Claude Code gets it now and reads it at its
+// next step.
+func (m *ChatManager) Send(id, text, mode string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return errors.New("type a message first")
@@ -282,34 +299,163 @@ func (m *ChatManager) Send(id, text string) error {
 		return errors.New("that conversation no longer exists")
 	}
 	if p := m.procs[id]; p != nil && p.busy {
-		return errors.New("Claude is still replying; stop it or wait")
+		if mode == "queue" {
+			m.queued[id] = append(m.queued[id], ChatMsg{ID: newID(), Role: "user", Text: text, T: time.Now().Unix()})
+			m.emitQueue(id)
+			return nil
+		}
+		return m.sendLocked(id, c, p, text, true)
 	}
 	p, err := m.ensureProc(c)
 	if err != nil {
 		return err
 	}
-	if len(c.Messages) == 0 {
-		c.Title = titleFrom(text)
-	}
+	return m.sendLocked(id, c, p, text, false)
+}
+
+// sendLocked writes one message to Claude Code. A steering message stays out
+// of the transcript until Claude Code reads it, so it lands where Claude
+// actually saw it. Caller holds m.mu.
+func (m *ChatManager) sendLocked(id string, c *Chat, p *chatProc, text string, steer bool) error {
 	msg := ChatMsg{ID: newID(), Role: "user", Text: text, T: time.Now().Unix()}
-	c.Messages = append(c.Messages, msg)
-	c.Updated = msg.T
+	e := &sentMsg{msg: msg, shown: !steer}
+	if !steer {
+		if len(c.Messages) == 0 {
+			c.Title = titleFrom(text)
+		}
+		c.Messages = append(c.Messages, msg)
+		c.Updated = msg.T
+		p.current = ""
+		p.turnHas = false
+		m.save(c)
+		m.emit("chat", map[string]any{"chat": id, "ev": "message", "message": msg})
+	}
+	wasBusy := p.busy
+	p.sent = append(p.sent, e)
 	p.busy = true
-	p.current = ""
-	p.turnHas = false
 	p.lastUse = time.Now()
-	m.save(c)
-	m.emit("chat", map[string]any{"chat": id, "ev": "message", "message": msg})
-	m.emit("chat", map[string]any{"chat": id, "ev": "busy", "busy": true})
-	err = p.writeJSON(map[string]any{
+	if !wasBusy {
+		m.emit("chat", map[string]any{"chat": id, "ev": "busy", "busy": true})
+	}
+	err := p.writeJSON(map[string]any{
 		"type": "user", "session_id": c.SessionID, "parent_tool_use_id": nil,
 		"message": map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": text}}},
 	})
 	if err != nil {
-		p.busy = false
+		p.sent = p.sent[:len(p.sent)-1]
+		p.busy = len(p.sent) > 0
+		if !p.busy {
+			m.emit("chat", map[string]any{"chat": id, "ev": "busy", "busy": false})
+		}
+		m.emitQueue(id)
 		return fmt.Errorf("couldn't reach Claude Code: %w", err)
 	}
+	m.emitQueue(id)
 	return nil
+}
+
+// SendQueued sends a queued message right away, as steering if Claude is
+// still replying.
+func (m *ChatManager) SendQueued(id, msgID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil {
+		return errors.New("that conversation no longer exists")
+	}
+	q := m.queued[id]
+	for i, qm := range q {
+		if qm.ID != msgID {
+			continue
+		}
+		m.queued[id] = append(q[:i:i], q[i+1:]...)
+		if p := m.procs[id]; p != nil && p.busy {
+			return m.sendLocked(id, c, p, qm.Text, true)
+		}
+		p, err := m.ensureProc(c)
+		if err != nil {
+			m.queued[id] = append(m.queued[id][:i:i], append([]ChatMsg{qm}, m.queued[id][i:]...)...)
+			m.emitQueue(id)
+			return err
+		}
+		return m.sendLocked(id, c, p, qm.Text, false)
+	}
+	return nil // already sent or removed
+}
+
+// Unqueue drops a queued message before it is sent.
+func (m *ChatManager) Unqueue(id, msgID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	q := m.queued[id]
+	for i, qm := range q {
+		if qm.ID == msgID {
+			m.queued[id] = append(q[:i:i], q[i+1:]...)
+			m.emitQueue(id)
+			return
+		}
+	}
+}
+
+// queueLists returns the held messages and the steering messages Claude Code
+// hasn't read yet. Caller holds m.mu.
+func (m *ChatManager) queueLists(id string) (queued, waiting []ChatMsg) {
+	queued = append([]ChatMsg{}, m.queued[id]...)
+	waiting = []ChatMsg{}
+	if p := m.procs[id]; p != nil {
+		for _, e := range p.sent {
+			if !e.shown {
+				waiting = append(waiting, e.msg)
+			}
+		}
+	}
+	return queued, waiting
+}
+
+func (m *ChatManager) emitQueue(id string) {
+	q, w := m.queueLists(id)
+	m.emit("chat", map[string]any{"chat": id, "ev": "queue", "queued": q, "waiting": w})
+}
+
+// restoreQueue hands held messages back to the input box, so nothing runs
+// that the user didn't see coming. Caller holds m.mu.
+func (m *ChatManager) restoreQueue(id string, extra []ChatMsg) {
+	all := append(extra, m.queued[id]...)
+	delete(m.queued, id)
+	if len(all) == 0 {
+		return
+	}
+	texts := make([]string, len(all))
+	for i, qm := range all {
+		texts[i] = qm.Text
+	}
+	m.emit("chat", map[string]any{"chat": id, "ev": "restore", "text": strings.Join(texts, "\n\n")})
+	m.emitQueue(id)
+}
+
+// markRead records that Claude Code took in the oldest unread message.
+// Caller holds m.mu.
+func (m *ChatManager) markRead(id string, c *Chat, p *chatProc) {
+	for _, e := range p.sent {
+		if e.read {
+			continue
+		}
+		e.read = true
+		m.showSent(id, c, p, e)
+		return
+	}
+}
+
+// showSent puts a steering message into the transcript. Caller holds m.mu.
+func (m *ChatManager) showSent(id string, c *Chat, p *chatProc, e *sentMsg) {
+	if e.shown {
+		return
+	}
+	e.shown = true
+	p.current = ""
+	m.addMsg(id, c, e.msg)
+	m.save(c)
+	m.emitQueue(id)
 }
 
 func titleFrom(s string) string {
@@ -325,6 +471,7 @@ func titleFrom(s string) string {
 func (m *ChatManager) Stop(id string) error {
 	m.mu.Lock()
 	p := m.procs[id]
+	m.restoreQueue(id, nil)
 	m.mu.Unlock()
 	if p == nil {
 		return nil
@@ -405,6 +552,7 @@ func (m *ChatManager) Delete(id string) {
 		delete(m.procs, id)
 	}
 	delete(m.chats, id)
+	delete(m.queued, id)
 	_ = os.Remove(filepath.Join(m.dir, id+".json"))
 }
 
@@ -440,6 +588,7 @@ type streamLine struct {
 	Subtype   string          `json:"subtype"`
 	SessionID string          `json:"session_id"`
 	Parent    *string         `json:"parent_tool_use_id"`
+	IsReplay  bool            `json:"isReplay"`
 	Event     json.RawMessage `json:"event"`
 	Message   json.RawMessage `json:"message"`
 	RequestID string          `json:"request_id"`
@@ -480,8 +629,19 @@ func (m *ChatManager) readLoop(id string, p *chatProc, stdout io.Reader) {
 	m.mu.Lock()
 	wasBusy := p.busy
 	p.busy = false
-	if m.procs[id] == p {
+	var lost []ChatMsg
+	for _, e := range p.sent {
+		if !e.shown {
+			lost = append(lost, e.msg)
+		}
+	}
+	p.sent = nil
+	current := m.procs[id] == p
+	if current {
 		delete(m.procs, id)
+	}
+	if current && !p.stopped {
+		m.restoreQueue(id, lost)
 	}
 	for key := range m.pending {
 		if strings.HasPrefix(key, id+"/") {
@@ -526,7 +686,11 @@ func (m *ChatManager) handle(id string, p *chatProc, s *streamLine) {
 	case "assistant":
 		m.handleAssistant(id, c, p, s)
 	case "user":
-		m.handleToolResults(id, c, s)
+		if s.IsReplay {
+			m.markRead(id, c, p)
+		} else {
+			m.handleToolResults(id, c, s)
+		}
 	case "control_request":
 		m.handlePermission(id, s)
 	case "control_cancel_request":
@@ -729,7 +893,24 @@ func (m *ChatManager) handlePermission(id string, s *streamLine) {
 }
 
 func (m *ChatManager) handleResult(id string, c *Chat, p *chatProc, s *streamLine) {
-	p.busy = false
+	// This turn answered every message Claude Code had read. A local command
+	// such as /cost is answered without being echoed, so if nothing was read
+	// the oldest message is the one answered.
+	answered := false
+	keep := p.sent[:0]
+	for _, e := range p.sent {
+		if e.read {
+			answered = true
+		} else {
+			keep = append(keep, e)
+		}
+	}
+	p.sent = keep
+	if !answered && len(p.sent) > 0 {
+		m.showSent(id, c, p, p.sent[0])
+		p.sent = p.sent[1:]
+	}
+	p.busy = len(p.sent) > 0
 	p.current = ""
 	p.lastUse = time.Now()
 	var tokens int64
@@ -752,10 +933,28 @@ func (m *ChatManager) handleResult(id string, c *Chat, p *chatProc, s *streamLin
 		// Local slash commands answer without streaming any text.
 		m.addMsg(id, c, ChatMsg{Role: "assistant", Text: s.Result})
 	}
+	p.turnHas = false
 	m.save(c)
 	m.emit("chat", map[string]any{"chat": id, "ev": "turn", "tokens": tokens, "total": c.Tokens,
 		"durationMs": s.Duration, "turns": s.NumTurns})
-	m.emit("chat", map[string]any{"chat": id, "ev": "busy", "busy": false})
+	m.emitQueue(id)
+	if !p.busy && len(m.queued[id]) > 0 {
+		next := m.queued[id][0]
+		m.queued[id] = m.queued[id][1:]
+		np, err := m.ensureProc(c)
+		if err == nil {
+			err = m.sendLocked(id, c, np, next.Text, false)
+		}
+		if err != nil {
+			m.addMsg(id, c, ChatMsg{Role: "error", Text: "Couldn't send your queued message: " + err.Error()})
+			m.restoreQueue(id, []ChatMsg{next})
+		} else if np == p {
+			return // still busy, now with the queued message
+		}
+	}
+	if !p.busy {
+		m.emit("chat", map[string]any{"chat": id, "ev": "busy", "busy": false})
+	}
 	if m.onTurn != nil && s.NumTurns > 0 {
 		go m.onTurn()
 	}

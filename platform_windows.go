@@ -727,3 +727,9 @@ func notify(title, body string) {
 	copyU16(n.szInfoTitle[:], title)
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&n)))
 }
+
+// showConsole gives a child its own visible console window, for commands the
+// user has to read or type into, such as signing in.
+func showConsole(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
+}

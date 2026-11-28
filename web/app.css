@@ -149,6 +149,9 @@ body:has(.demo-banner:not([hidden])) .shell { height: calc(100% - 28px); }
   border-radius: 0 6px 6px 0; font-size: 14px;
 }
 .alert.info { border-left-color: var(--accent); }
+.alert:not([hidden]) { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.alert #alert-text { flex: 1 1 20em; }
+.alert #login-btn { flex: none; }
 
 /* forecast */
 .verdict { padding: 14px 0 6px; }
@@ -290,10 +293,16 @@ table.data small { color: var(--ink-3); }
   @keyframes dots { from { width: 0; } to { width: 1.2em; } }
 }
 .chat-warn { padding: 6px 14px; font-size: 13.5px; color: var(--warn-ink); border-top: 1px solid var(--hair); }
-.composer { border-top: 1px solid var(--hair); padding: 10px 12px; display: grid; gap: 6px; }
+.composer { border-top: 1px solid var(--hair); padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .composer textarea { width: 100%; resize: none; max-height: 200px; min-height: 58px; background: var(--plane); }
 .composer-row { display: flex; align-items: center; gap: 8px; }
 .composer-note { flex: 1; font-size: 12.5px; color: var(--ink-3); line-height: 1.25; }
+.chat-queue { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.chat-queue li { min-width: 0; display: flex; align-items: center; gap: 8px; border: 1px dashed var(--hair); border-radius: 6px; padding: 4px 4px 4px 9px; font-size: 13px; }
+.chat-queue .q-tag { flex: none; font-size: 11.5px; font-weight: 650; color: var(--ink-3); text-transform: uppercase; letter-spacing: .03em; }
+.chat-queue li.waiting .q-tag { color: var(--accent); }
+.chat-queue .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.chat-queue button { flex: none; padding: 1px 8px; font-size: 12.5px; }
 
 /* small meter */
 .mini { padding: 12px 14px; height: 100%; display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
@@ -324,3 +333,8 @@ body.compact .shell, body.compact .demo-banner { display: none !important; }
   .meter-row { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* chat turned off in Settings: monitoring only */
+body.no-chat .shell { grid-template-columns: minmax(0, 1fr); }
+body.no-chat .chat, body.no-chat .tab-chat { display: none !important; }
+body.no-chat .main > * { max-width: 1180px; margin-left: auto; margin-right: auto; }

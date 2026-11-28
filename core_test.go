@@ -481,3 +481,50 @@ func TestScopedForecastAndHeadline(t *testing.T) {
 		t.Errorf("unknown limit: %s", n.Status)
 	}
 }
+
+func TestOldSettingsMoveToOneMinuteChecks(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CUM_DATA_DIR", dir)
+	writeFile(t, filepath.Join(dir, "config.json"), `{"resetWeekday":6,"resetHour":16,"pollActiveMin":5,"pollIdleMin":15,"theme":"light","alerts":[50]}`)
+	a, err := newApp("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := a.config()
+	if c.PollActiveMin != 1 || c.PollIdleMin != 1 || c.ConfigVersion != configVersion {
+		t.Errorf("not migrated: %+v", c)
+	}
+	if c.Theme != "light" || len(c.Alerts) != 1 || !c.ChatEnabled || !c.MinimizeToTray {
+		t.Errorf("other settings changed: %+v", c)
+	}
+	// A later choice of a slower pace must survive the next start.
+	c.PollIdleMin = 10
+	if err := a.setConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := newApp("")
+	if got := b.config(); got.PollIdleMin != 10 || got.PollActiveMin != 1 {
+		t.Errorf("saved choice lost: %+v", got)
+	}
+}
+
+func TestParseAuthStatus(t *testing.T) {
+	exit1 := errors.New("exit status 1")
+	cases := []struct {
+		out     string
+		runErr  error
+		want    bool
+		wantErr bool
+	}{
+		{`{"loggedIn":true,"authMethod":"claude.ai"}`, nil, true, false},
+		{`{"loggedIn":false}`, exit1, false, false}, // signed out may exit non-zero
+		{`{"authMethod":"none"}`, nil, false, true}, // no answer is not "signed out"
+		{``, exit1, false, true},
+	}
+	for _, c := range cases {
+		got, err := parseAuthStatus([]byte(c.out), c.runErr)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("%q: got %v, %v", c.out, got, err)
+		}
+	}
+}

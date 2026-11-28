@@ -24,7 +24,7 @@
         <button id="hide-btn" class="quiet" title="Hide this window. The monitor keeps running in the tray.">Hide to tray</button>
       </div>
     </header>
-    <div id="alert" class="alert" role="status" hidden></div>
+    <div id="alert" class="alert" role="status" hidden><span id="alert-text"></span><button id="login-btn" class="primary" hidden title="Opens Claude Code's sign-in. Usage is checked again when you finish.">Sign in to Claude</button></div>
     <section id="tab-forecast" class="panel" role="tabpanel"></section>
     <section id="tab-stats" class="panel" role="tabpanel" hidden></section>
     <section id="tab-settings" class="panel" role="tabpanel" hidden></section>
@@ -75,10 +75,12 @@
     <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
     <div class="chat-warn" id="chat-warn" hidden></div>
     <form class="composer" id="composer">
+      <ul class="chat-queue" id="chat-queue" aria-label="Messages waiting to reach Claude" hidden></ul>
       <textarea id="chat-input" rows="2" placeholder="Ask Claude Code" aria-label="Message to Claude Code"></textarea>
       <div class="composer-row">
         <span class="composer-note" id="chat-note">Messages use your plan. Monitoring doesn't.</span>
         <button type="button" id="chat-stop" class="quiet" hidden>Stop</button>
+        <button type="button" id="chat-steer" class="quiet" hidden title="Claude reads it at its next step, without waiting for the reply to finish (Ctrl+Enter)">Send now</button>
         <button type="submit" id="chat-send" class="primary">Send</button>
       </div>
     </form>

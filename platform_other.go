@@ -19,6 +19,11 @@ var uiOnce sync.Once
 
 func hideWindow(cmd *exec.Cmd) {}
 
+// showConsole runs the child in this terminal so its prompts are visible.
+func showConsole(cmd *exec.Cmd) {
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+}
+
 func killTree(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()

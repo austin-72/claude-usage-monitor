@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 // App ties the pieces together.
 type App struct {
@@ -34,6 +35,8 @@ type App struct {
 	checking   bool
 	guardOff   bool
 	noPlan     bool
+	signedOut  bool
+	signingIn  bool
 	errStreak  int
 	claudePath string
 	nextCheck  int64
@@ -65,7 +68,16 @@ func newApp(demo string) (*App, error) {
 		return nil, err
 	}
 	a := &App{cfg: defaultConfig(), dir: dir, hub: newHub(), refreshCh: make(chan struct{}, 1), demo: demo != ""}
-	_ = readJSON(filepath.Join(dir, "config.json"), &a.cfg)
+	cfgPath := filepath.Join(dir, "config.json")
+	if readJSON(cfgPath, &a.cfg) == nil {
+		var saved struct {
+			ConfigVersion int `json:"configVersion"`
+		}
+		_ = readJSON(cfgPath, &saved)
+		if migrateConfig(&a.cfg, saved.ConfigVersion) {
+			_ = writeJSON(cfgPath, a.cfg)
+		}
+	}
 	a.cfg.sanitize()
 	_ = readJSON(filepath.Join(dir, "alerts.json"), &a.alerts)
 	a.samples = openSampleStore(filepath.Join(dir, "samples.jsonl"))
@@ -103,6 +115,53 @@ func (a *App) findClaude() (string, error) {
 	return findClaude(a.config().ClaudePath)
 }
 
+// startLogin opens Claude Code's own sign-in in a console window, so the user
+// sees the browser link and can paste a code if asked. When it closes, usage
+// is checked again straight away.
+func (a *App) startLogin() error {
+	if a.demo {
+		return errors.New("signing in isn't available in the demo")
+	}
+	claude, err := a.findClaude()
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.signingIn {
+		a.mu.Unlock()
+		return nil
+	}
+	a.signingIn = true
+	a.mu.Unlock()
+	done := func() {
+		a.mu.Lock()
+		a.signingIn = false
+		a.mu.Unlock()
+		a.invalidate()
+		a.hub.Publish("state", nil)
+	}
+	cmd := exec.Command(claude, "auth", "login", "--claudeai")
+	cmd.Dir = checkDir()
+	showConsole(cmd)
+	if err := cmd.Start(); err != nil {
+		done()
+		return fmt.Errorf("couldn't start Claude Code sign-in: %w", err)
+	}
+	logf("sign-in window opened")
+	a.invalidate()
+	a.hub.Publish("state", nil)
+	go func() {
+		// Nobody needs longer than this; don't leave a stray process behind.
+		t := time.AfterFunc(20*time.Minute, func() { killTree(cmd) })
+		err := cmd.Wait()
+		t.Stop()
+		logf("sign-in window closed: %v", err)
+		done()
+		a.requestRefresh()
+	}()
+	return nil
+}
+
 func (a *App) afterChatTurn() {
 	time.Sleep(4 * time.Second)
 	a.requestRefresh()
@@ -133,7 +192,7 @@ func (a *App) loop(ctx context.Context) {
 	a.check(ctx)
 	scan := time.NewTicker(45 * time.Second)
 	defer scan.Stop()
-	tick := time.NewTicker(20 * time.Second)
+	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
@@ -209,8 +268,17 @@ func (a *App) check(ctx context.Context) {
 	a.hub.Publish("state", nil)
 
 	v, err := pollOnce(ctx, claude, a.now())
+	// A failed check is often just a lost login. Ask Claude Code, so the
+	// window can offer to sign in instead of showing a bare error.
+	signedOut := false
+	if err != nil && !errors.Is(err, errPollGuard) {
+		if in, e := authLoggedIn(ctx, claude); e == nil && !in {
+			signedOut = true
+		}
+	}
 
 	a.mu.Lock()
+	a.signedOut = signedOut
 	a.checking = false
 	a.lastCheck = a.now().Unix()
 	switch {
@@ -221,9 +289,12 @@ func (a *App) check(ctx context.Context) {
 	case errors.Is(err, errPollGuard):
 		a.guardOff = true
 		a.checkErr = "Usage checks are paused because Claude Code reported model activity during one. Nothing further will run until you press Refresh."
+	case signedOut:
+		a.checkErr = "Claude Code is signed out, so usage can't be checked. Sign in with your Claude account to continue."
+		a.errStreak++
 	case errors.Is(err, errNoPlanData):
 		a.noPlan = true
-		a.checkErr = "Claude Code answered, but this login has no plan usage to read. Run claude in a terminal and sign in with your Claude account."
+		a.checkErr = "Claude Code answered, but this login has no plan usage to read. Signing in again with your Claude account usually fixes this."
 		a.errStreak++
 	default:
 		a.checkErr = err.Error()
@@ -466,8 +537,12 @@ type Check struct {
 	Running  bool   `json:"running"`
 	Paused   bool   `json:"paused"`
 	NoPlan   bool   `json:"noPlan"`
-	Claude   string `json:"claude"`
-	Source   string `json:"source,omitempty"`
+	// SignedOut means Claude Code itself reports no login; SigningIn means
+	// the sign-in window opened from here is still open.
+	SignedOut bool   `json:"signedOut"`
+	SigningIn bool   `json:"signingIn"`
+	Claude    string `json:"claude"`
+	Source    string `json:"source,omitempty"`
 }
 
 type Schedule struct {
@@ -548,6 +623,8 @@ func (a *App) buildState() *State {
 	s.Check.Running = a.checking
 	s.Check.Paused = a.guardOff
 	s.Check.NoPlan = a.noPlan
+	s.Check.SignedOut = a.signedOut
+	s.Check.SigningIn = a.signingIn
 	s.Check.Claude = a.claudePath
 	a.mu.RUnlock()
 	if a.demo {

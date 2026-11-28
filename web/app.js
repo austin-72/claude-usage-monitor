@@ -701,7 +701,7 @@ function renderSettings() {
         <select id="s-day" aria-label="Reset day">${days.map((d, i) => `<option value="${i}"${i === c.resetWeekday ? " selected" : ""}>${d}</option>`).join("")}</select>
         at <input id="s-time" type="time" value="${hh}" aria-label="Reset time" style="background:var(--raised);border:1px solid var(--hair);border-radius:6px;padding:4px 8px">
       </div></section>
-    <section><h2>Usage checks</h2><p class="note">A check asks Claude Code for your plan meters without sending a prompt, so it uses none of your usage.</p>
+    <section><h2>Usage checks</h2><p class="note">A check asks Claude Code for your plan meters without sending a prompt, so it uses none of your usage. Each one starts Claude Code for a couple of seconds.</p>
       <div class="field-row">Every <input id="s-active" type="number" min="1" max="120" value="${c.pollActiveMin}"> min while Claude Code is active, otherwise every <input id="s-idle" type="number" min="1" max="240" value="${c.pollIdleMin}"> min</div>
       <div class="field-row"><label for="s-claude">Claude Code program</label><input class="long" id="s-claude" spellcheck="false" value="${esc(c.claudePath)}" placeholder="${esc(S.check.claude || "Found automatically")}"></div>
     </section>
@@ -712,6 +712,10 @@ function renderSettings() {
       <label class="check"><input type="checkbox" id="s-af"${c.alertForecast ? " checked" : ""}>Tell me if I'm on course to run out before the reset</label>
       <label class="check"><input type="checkbox" id="s-as"${c.alertSession ? " checked" : ""}>Tell me when a 5-hour session is 90% used</label>
       <label class="check"><input type="checkbox" id="s-ar"${c.alertReset ? " checked" : ""}>Tell me when the week resets</label>
+    </section>
+    <section><h2>Chat</h2>
+      <label class="check"><input type="checkbox" id="s-chat"${c.chatEnabled ? " checked" : ""}>Show the chat box</label>
+      <p class="note" style="margin:4px 0 0">With this off the app only monitors, and nothing in it can use your plan. Saved conversations are kept.</p>
     </section>
     <section><h2>Window</h2>
       <label class="check"><input type="checkbox" id="s-auto"${S.autostart ? " checked" : ""}>Start with Windows, in the tray</label>
@@ -739,7 +743,7 @@ async function saveSettings() {
     claudePath: $("s-claude").value.trim(),
     alerts: [...document.querySelectorAll("[data-alert]")].filter((e) => e.checked).map((e) => +e.dataset.alert),
     alertForecast: $("s-af").checked, alertSession: $("s-as").checked, alertReset: $("s-ar").checked,
-    alwaysOnTop: $("s-top").checked, minimizeToTray: $("s-min").checked, theme: $("s-theme").value, autostart: $("s-auto").checked,
+    alwaysOnTop: $("s-top").checked, minimizeToTray: $("s-min").checked, chatEnabled: $("s-chat").checked, theme: $("s-theme").value, autostart: $("s-auto").checked,
   };
   try {
     const st = await api("/api/config", body);
@@ -758,6 +762,8 @@ function setState(st) {
   document.documentElement.toggleAttribute("data-theme", st.config.theme !== "system");
   if (st.config.theme !== "system") document.documentElement.dataset.theme = st.config.theme;
   $("demo-banner").hidden = !st.demo;
+  document.body.classList.toggle("no-chat", !st.config.chatEnabled);
+  if (!st.config.chatEnabled && tab === "chat") setTab("forecast");
   renderChrome();
   if (tab === "forecast") renderForecast();
   if (tab === "stats") renderStats();
@@ -774,7 +780,13 @@ function renderChrome() {
   let msg = "";
   if (!c.claude && c.error) msg = `${c.error}. Install it from claude.com/claude-code, or set its location in Settings. Past readings stay available.`;
   else if (c.error) msg = c.lastGood ? `The last usage check failed, so these figures are from ${ago(c.lastGood)}. ${c.error}` : `Usage check failed: ${c.error}`;
-  box.textContent = msg;
+  if (c.signingIn) msg = "Finish signing in in the window that opened. Usage is checked again as soon as it closes.";
+  $("alert-text").textContent = msg;
+  const login = $("login-btn");
+  login.hidden = !(c.claude && (c.signedOut || c.noPlan || c.signingIn));
+  login.disabled = c.signingIn;
+  login.textContent = c.signingIn ? "Signing in..." : "Sign in to Claude";
+  box.classList.toggle("info", c.signingIn);
   box.hidden = !msg;
   const wk = S.limits.week;
   const warn = $("chat-warn");
@@ -903,10 +915,16 @@ function addMessage(m) {
   if (follow) toBottom();
 }
 
+const NOTE_IDLE = "Messages use your plan. Monitoring doesn't.";
+const NOTE_BUSY = "Enter queues it for after this reply. Ctrl+Enter sends it now.";
+
 function setBusy(busy) {
   Chat.busy = busy;
-  $("chat-send").disabled = busy;
+  $("chat-send").textContent = busy ? "Queue" : "Send";
+  $("chat-send").title = busy ? "Send when this reply ends (Enter)" : "";
+  $("chat-steer").hidden = !busy;
   $("chat-stop").hidden = !busy;
+  $("chat-note").textContent = busy ? NOTE_BUSY : NOTE_IDLE;
   const existing = logEl().querySelector(".thinking");
   if (busy && !existing) {
     const t = document.createElement("div");
@@ -970,6 +988,41 @@ function permissionCard(p) {
   return card;
 }
 
+// Messages typed while Claude works: queued ones wait in the app until the
+// reply ends; waiting ones are with Claude Code until it reads them.
+function renderQueue(queued, waiting) {
+  const ul = $("chat-queue");
+  ul.textContent = "";
+  const item = (m, cls, tag, title) => {
+    const li = document.createElement("li");
+    li.className = cls;
+    const t = document.createElement("span"); t.className = "q-tag"; t.textContent = tag; t.title = title;
+    const x = document.createElement("span"); x.className = "q-text"; x.textContent = m.text; x.title = m.text;
+    li.append(t, x);
+    ul.append(li);
+    return li;
+  };
+  for (const m of waiting || []) item(m, "waiting", "Sent", "Claude Code has it and reads it at its next step.");
+  for (const m of queued || []) {
+    const li = item(m, "queued", "Queued", "Sent when this reply ends.");
+    const act = (label, action, title) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "quiet"; b.textContent = label; b.title = title;
+      b.addEventListener("click", () => { b.disabled = true; api("/api/chat/queued", { id: Chat.id, msg: m.id, action }).catch((e) => addLocalError(e.message)); });
+      li.append(b);
+    };
+    act("Send now", "send", "Claude reads it at its next step");
+    act("\u2715", "remove", "Remove");
+  }
+  ul.hidden = !ul.children.length;
+}
+
+function restoreDraft(text) {
+  const input = $("chat-input");
+  input.value = input.value.trim() ? `${text}\n\n${input.value}` : text;
+  input.dispatchEvent(new Event("input"));
+}
+
 function addLocalError(text) {
   addMessage({ id: `local-${Date.now()}`, role: "error", text });
 }
@@ -1005,6 +1058,8 @@ function onChatEvent(e) {
       logEl().querySelector(`[data-req="${CSS.escape(e.requestId)}"]`)?.remove();
       break;
     case "busy": setBusy(e.busy); break;
+    case "queue": renderQueue(e.queued, e.waiting); break;
+    case "restore": restoreDraft(e.text); break;
     case "turn": {
       refreshChatList();
       const secs = e.durationMs ? ` in ${(e.durationMs / 1000).toFixed(e.durationMs < 10000 ? 1 : 0)}s` : "";
@@ -1044,11 +1099,13 @@ async function openChat(id) {
   Chat.msgs.clear();
   logEl().textContent = "";
   setBusy(false);
+  renderQueue([], []);
   $("chat-delete").hidden = !id;
   if (!id) { renderEmptyChat(); syncChatOptions(true); return; }
   const v = await api(`/api/chat/view?id=${encodeURIComponent(id)}`);
   for (const m of v.chat.messages) { Chat.msgs.set(m.id, m); logEl().append(msgNode(m)); }
   setBusy(v.busy);
+  renderQueue(v.queued, v.waiting);
   for (const p of v.pending) {
     const thinking = logEl().querySelector(".thinking");
     const card = permissionCard(p);
@@ -1094,7 +1151,7 @@ function updateOptionsSummary() {
   $("chat-options-summary").textContent = `${folder}, ${model.toLowerCase()} model, ${perm}`;
 }
 
-async function sendChat(text) {
+async function sendChat(text, mode) {
   if (!Chat.id) {
     const c = await api("/api/chat/new", chatOptions());
     Chat.id = c.id;
@@ -1102,7 +1159,7 @@ async function sendChat(text) {
     $("opt-cwd").disabled = true;
     updateOptionsSummary();
   }
-  await api("/api/chat/send", { id: Chat.id, text });
+  await api("/api/chat/send", { id: Chat.id, text, mode });
   refreshChatList();
 }
 
@@ -1111,17 +1168,23 @@ function wireChat() {
   const autosize = () => { input.style.height = "auto"; input.style.height = `${Math.min(200, input.scrollHeight + 2)}px`; };
   input.addEventListener("input", autosize);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) submit("steer"); else submit("queue");
+    }
   });
-  $("composer").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  // mode only matters while Claude is replying: queue waits for the reply to
+  // end, steer reaches Claude at its next step.
+  const submit = async (mode) => {
     const text = input.value;
-    if (!text.trim() || Chat.busy) return;
+    if (!text.trim()) return;
     input.value = "";
     autosize();
-    try { await sendChat(text); }
+    try { await sendChat(text, mode); }
     catch (err) { input.value = text; autosize(); addLocalError(err.message); }
-  });
+  };
+  $("composer").addEventListener("submit", (e) => { e.preventDefault(); submit("queue"); });
+  $("chat-steer").addEventListener("click", () => { submit("steer"); input.focus(); });
   $("chat-stop").addEventListener("click", () => api("/api/chat/stop", { id: Chat.id }).catch((e) => addLocalError(e.message)));
   $("chat-new").addEventListener("click", () => { openChat(null).then(refreshChatList); input.focus(); });
   $("chat-list").addEventListener("change", (e) => openChat(e.target.value).catch((err) => addLocalError(err.message)));
@@ -1145,6 +1208,13 @@ function wire() {
   $("refresh").addEventListener("click", () => {
     $("freshness").textContent = "Checking...";
     api("/api/refresh", {}).catch(() => {});
+  });
+  $("login-btn").addEventListener("click", () => {
+    $("login-btn").disabled = true;
+    api("/api/login", {}).catch((e) => {
+      $("alert-text").textContent = e.message;
+      $("login-btn").disabled = false;
+    });
   });
   $("compact-btn").addEventListener("click", () => setCompact(true));
   $("hide-btn").addEventListener("click", () => api("/api/window", { hide: true }).catch(() => {}));

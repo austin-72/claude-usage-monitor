@@ -30,6 +30,24 @@ type Config struct {
 	ChatCwd        string `json:"chatCwd"`
 	AlwaysOnTop    bool   `json:"alwaysOnTop"`
 	MinimizeToTray bool   `json:"minimizeToTray"`
+	ChatEnabled    bool   `json:"chatEnabled"`
+	ConfigVersion  int    `json:"configVersion"`
+}
+
+// configVersion 2 moved usage checks to once a minute.
+const configVersion = 2
+
+// migrateConfig brings settings saved by an older version up to date. saved is
+// the version found in the file, 0 if it predates versioning.
+func migrateConfig(c *Config, saved int) bool {
+	if saved >= configVersion {
+		return false
+	}
+	if saved < 2 {
+		c.PollActiveMin, c.PollIdleMin = 1, 1
+	}
+	c.ConfigVersion = configVersion
+	return true
 }
 
 func defaultConfig() Config {
@@ -40,11 +58,13 @@ func defaultConfig() Config {
 		AlertForecast:  true,
 		AlertSession:   true,
 		AlertReset:     true,
-		PollActiveMin:  5,
-		PollIdleMin:    15,
+		PollActiveMin:  1,
+		PollIdleMin:    1,
 		Theme:          "system",
 		ChatPermission: "default",
 		MinimizeToTray: true,
+		ChatEnabled:    true,
+		ConfigVersion:  configVersion,
 	}
 }
 
