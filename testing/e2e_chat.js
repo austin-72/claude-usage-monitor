@@ -39,7 +39,7 @@ const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"} $
   check("permission prompt shows the command", (await p.textContent(".perm")).includes("touch mock-tool-ran.txt"));
   check("tool has not run before approval", !fs.existsSync(`${workdir}/mock-tool-ran.txt`));
   await p.click(".perm button:has-text('Deny')");
-  await p.waitForFunction(() => document.querySelector("#chat-send").disabled === false, null, { timeout: 40000 });
+  await p.waitForFunction(() => document.querySelector("#chat-stop").hidden, null, { timeout: 40000 });
   check("denying blocks the tool", !fs.existsSync(`${workdir}/mock-tool-ran.txt`));
 
   // Fresh conversation, so the mock asks for the tool again, this time allowed.
@@ -49,7 +49,7 @@ const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"} $
   await p.press("#chat-input", "Enter");
   await p.waitForSelector(".perm", { timeout: 40000 });
   await p.click(".perm button:has-text('Allow'):not(:has-text('Always'))");
-  await p.waitForFunction(() => document.querySelector("#chat-send").disabled === false, null, { timeout: 40000 });
+  await p.waitForFunction(() => document.querySelector("#chat-stop").hidden, null, { timeout: 40000 });
   check("allowing runs the tool", fs.existsSync(`${workdir}/mock-tool-ran.txt`));
   await p.waitForTimeout(200);
   await p.screenshot({ path: `${out}/chat-done.png` });
@@ -59,7 +59,7 @@ const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"} $
   const before = posts();
   await p.fill("#chat-input", "/cost");
   await p.press("#chat-input", "Enter");
-  await p.waitForFunction(() => document.querySelector("#chat-send").disabled === false && [...document.querySelectorAll(".msg.assistant")].some((m) => /Total cost/i.test(m.textContent)), null, { timeout: 30000 });
+  await p.waitForFunction(() => document.querySelector("#chat-stop").hidden && [...document.querySelectorAll(".msg.assistant")].some((m) => /(Total|Estimated) cost/i.test(m.textContent)), null, { timeout: 30000 });
   check("slash command answers without a model call", posts() === before, `posts ${before}->${posts()}`);
 
   // Stored conversation survives a reload and can be continued.
@@ -71,7 +71,7 @@ const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"} $
   check("history reloads", (await p.textContent("#chat-log")).includes("second chat"));
   await p.fill("#chat-input", "and continue");
   await p.press("#chat-input", "Enter");
-  await p.waitForFunction(() => /continue/.test(document.querySelector("#chat-log").textContent) && document.querySelector("#chat-send").disabled === false, null, { timeout: 40000 });
+  await p.waitForFunction(() => /continue/.test(document.querySelector("#chat-log").textContent) && document.querySelector("#chat-stop").hidden, null, { timeout: 40000 });
   const last = await p.$$eval(".msg.assistant", (e) => e[e.length - 1].textContent);
   check("resumed conversation replies", last.includes("Mock reply"), last);
   check("no page errors", errors.length === 0, errors.join("; "));

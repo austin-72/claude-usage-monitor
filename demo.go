@@ -11,9 +11,21 @@ import (
 func seedDemo(a *App, scenario string) {
 	now := time.Now()
 	a.fixedNow = now
+	// A made-up sign-in: comfortable by default, close to its end or already over
+	// in the two sign-in scenarios.
+	left := map[string]time.Duration{"signin": 8 * 24 * time.Hour}[scenario]
+	if left == 0 {
+		left = 24 * 24 * time.Hour
+	}
+	a.signIn = authStatus{LoggedIn: scenario != "signedout", Method: "claude.ai", HasDate: true, ExpiresAt: now.Add(left).Unix()}
+	a.signInAt = now.Unix()
+	if scenario == "signedout" {
+		a.signedOut, a.outSeen = true, 2
+		a.checkErr = "Claude Code is signed out, so usage can't be checked. Sign in with your Claude account to continue."
+	}
 	end := nextScheduledReset(a.cfg, now)
 	start := end.Add(-week)
-	target := map[string]float64{"safe": 34, "tight": 57, "over": 78, "out": 100, "new": 0}[scenario]
+	target := map[string]float64{"safe": 34, "tight": 57, "over": 78, "out": 100, "new": 0, "signin": 34, "signedout": 34}[scenario]
 	if scenario == "" || target == 0 && scenario != "new" {
 		target = 78
 	}
@@ -71,7 +83,7 @@ func seedDemo(a *App, scenario string) {
 			peak = []float64{0, 82, 100}[w]
 		}
 		// The Fable limit fills at its own rate, from Fable activity only.
-		fablePeak := map[string]float64{"safe": 30, "tight": 50, "over": 92, "out": 85}[scenario]
+		fablePeak := map[string]float64{"safe": 30, "tight": 50, "over": 92, "out": 85, "signin": 30, "signedout": 30}[scenario]
 		if w > 0 {
 			fablePeak = peak * 0.8
 		}

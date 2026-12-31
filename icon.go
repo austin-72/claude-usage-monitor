@@ -18,7 +18,7 @@ var digitFont = [10][7]byte{
 
 func statusColor(status string) color.RGBA {
 	switch status {
-	case "over", "exhausted":
+	case "over", "exhausted", "signedout":
 		return color.RGBA{0xC2, 0x35, 0x2F, 0xFF}
 	case "tight":
 		return color.RGBA{0xB9, 0x6F, 0x00, 0xFF}
@@ -83,6 +83,15 @@ func renderTrayIcon(pct int, status string) []byte {
 		}
 	}
 	switch {
+	case status == "signedout": // an exclamation mark: the number is out of date
+		for x := 14; x < 18; x++ {
+			for y := 6; y < 19; y++ {
+				set(x, y, white)
+			}
+			for y := 22; y < 26; y++ {
+				set(x, y, white)
+			}
+		}
 	case pct < 0:
 		for x := 9; x < 23; x++ { // "no data" dash
 			for y := 14; y < 18; y++ {

@@ -507,24 +507,3 @@ func TestOldSettingsMoveToOneMinuteChecks(t *testing.T) {
 		t.Errorf("saved choice lost: %+v", got)
 	}
 }
-
-func TestParseAuthStatus(t *testing.T) {
-	exit1 := errors.New("exit status 1")
-	cases := []struct {
-		out     string
-		runErr  error
-		want    bool
-		wantErr bool
-	}{
-		{`{"loggedIn":true,"authMethod":"claude.ai"}`, nil, true, false},
-		{`{"loggedIn":false}`, exit1, false, false}, // signed out may exit non-zero
-		{`{"authMethod":"none"}`, nil, false, true}, // no answer is not "signed out"
-		{``, exit1, false, true},
-	}
-	for _, c := range cases {
-		got, err := parseAuthStatus([]byte(c.out), c.runErr)
-		if got != c.want || (err != nil) != c.wantErr {
-			t.Errorf("%q: got %v, %v", c.out, got, err)
-		}
-	}
-}

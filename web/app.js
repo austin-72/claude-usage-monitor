@@ -165,6 +165,7 @@ function confidenceText(f) {
   if (f.status === "exhausted" || f.status === "nodata" || f.status === "early") return "";
   const basis = { history: "your last few weeks of activity", recent: "your recent activity", flat: "steady use, because there's no local activity history yet" }[f.shapeSource];
   const label = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" }[f.confidence];
+  if (S.indexing) return "Still reading your Claude Code history, so this will sharpen shortly.";
   return `${label}. Assumes your usual hours, learned from ${basis}.`;
 }
 
@@ -665,7 +666,7 @@ function renderStats() {
   if (st.cacheShare > 0) facts.push(`${Math.round(st.cacheShare)}% of the input came from cache, which costs far less of your limit.`);
   if (st.busiestDay) facts.push(`You're busiest on ${st.busiestDay}s, peaking around ${st.busiestHour}.`);
   $("tab-stats").innerHTML = `
-    <p class="facts">${esc(facts.join(" ")) || "Statistics appear once Claude Code has been used on this PC."}</p>
+    <p class="facts">${S.indexing ? "Still reading your Claude Code history. These figures fill in as it goes." : esc(facts.join(" ")) || "Statistics appear once Claude Code has been used on this PC."}</p>
     <div class="stats-grid">
       <section><h2>Points used each day</h2><p class="note">${st.scopedName ? `One point is 1% of a limit. ${esc(st.scopedName)} points are a share of the ${esc(st.scopedName)} limit, so the two bars aren't the same amount of usage.` : "One point is 1% of your weekly limit."} The reset day appears at both ends of the week.</p>${dayBars(st.days, st.scopedName)}</section>
       <section><h2>When you use Claude Code</h2><p class="note">Tokens by weekday and hour, last 4 weeks.</p>${heatmap(st)}</section>
@@ -712,6 +713,11 @@ function renderSettings() {
       <label class="check"><input type="checkbox" id="s-af"${c.alertForecast ? " checked" : ""}>Tell me if I'm on course to run out before the reset</label>
       <label class="check"><input type="checkbox" id="s-as"${c.alertSession ? " checked" : ""}>Tell me when a 5-hour session is 90% used</label>
       <label class="check"><input type="checkbox" id="s-ar"${c.alertReset ? " checked" : ""}>Tell me when the week resets</label>
+      <label class="check"><input type="checkbox" id="s-si"${c.alertSignIn ? " checked" : ""}>Tell me before Claude Code signs out, and when it has</label>
+      <div class="field-row" style="margin-left:24px">First warning <input id="s-sidays" type="number" min="1" max="14" value="${c.signInWarnDays}" aria-label="Days of warning before Claude Code can sign out"> days before it could happen</div>
+    </section>
+    <section><h2>Claude Code sign-in</h2><p class="note" id="s-signin">${esc(signInNote())}</p>
+      ${S.check.claude ? `<div class="field-row"><button class="quiet" id="s-login"${S.check.signingIn ? " disabled" : ""}>${S.check.signingIn ? "Signing in..." : S.signIn.state === "out" ? "Sign in to Claude" : "Sign in again"}</button><span class="note" id="s-login-note" style="margin:0">Opens Claude Code's own sign-in in a new window.</span></div>` : ""}
     </section>
     <section><h2>Chat</h2>
       <label class="check"><input type="checkbox" id="s-chat"${c.chatEnabled ? " checked" : ""}>Show the chat box</label>
@@ -726,12 +732,13 @@ function renderSettings() {
     </section>
     <section class="privacy"><h2>How this stays free of usage</h2>
       <p>The only thing that sends anything to Claude is the chat box, when you press Send. Checks use Claude Code's own usage command and stop automatically if Claude Code ever reports model activity during one.</p>
-      <p>This app never reads your Claude password or sign-in tokens. Statistics read token counts from Claude Code's history on this PC, and nothing leaves it. Your readings and chats are stored in <code>%LOCALAPPDATA%\\ClaudeUsageMonitor</code>.</p>
+      <p>This app never reads your Claude password or sign-in tokens. It learns when your sign-in ends by asking Claude Code, which gives the date and no tokens. Statistics read token counts from Claude Code's history on this PC, and nothing leaves it. Your readings and chats are stored in <code>%LOCALAPPDATA%\\ClaudeUsageMonitor</code>.</p>
     </section>
     <section><div class="field-row"><button class="quiet" id="s-quit">Quit the monitor</button><span class="note" style="margin:0">Closing the window, or Hide to tray, keeps it running in the tray. Version ${esc(S.version)}.</span></div></section>
   </div>`;
   $("tab-settings").addEventListener("input", () => { settingsDirty = true; }, { once: true });
   $("s-save").addEventListener("click", saveSettings);
+  $("s-login")?.addEventListener("click", () => startSignIn($("s-login"), (m) => { $("s-login-note").textContent = m; }));
   $("s-quit").addEventListener("click", () => api("/api/quit", {}));
 }
 
@@ -743,6 +750,7 @@ async function saveSettings() {
     claudePath: $("s-claude").value.trim(),
     alerts: [...document.querySelectorAll("[data-alert]")].filter((e) => e.checked).map((e) => +e.dataset.alert),
     alertForecast: $("s-af").checked, alertSession: $("s-as").checked, alertReset: $("s-ar").checked,
+    alertSignIn: $("s-si").checked, signInWarnDays: +$("s-sidays").value,
     alwaysOnTop: $("s-top").checked, minimizeToTray: $("s-min").checked, chatEnabled: $("s-chat").checked, theme: $("s-theme").value, autostart: $("s-auto").checked,
   };
   try {
@@ -772,6 +780,38 @@ function setState(st) {
   syncChatOptions();
 }
 
+/* ---------- Claude Code's own sign-in ---------- */
+const dayDate = (ts) => new Date(ts * 1000).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+
+// The banner for a sign-in that is ending; "" when there's nothing to act on.
+function signInWarning() {
+  const s = S.signIn || {};
+  switch (s.state) {
+    case "soon": return `Claude Code could sign out in ${roughSpan(s.earliest - nowS())}. Its sign-in ends between ${dayDate(s.earliest)} and ${dayDate(s.latest)}, and using it doesn't extend that. Sign in again before then to avoid an interruption.`;
+    case "anytime": return `Claude Code could sign out at any time. Its sign-in ends by ${dayDate(s.latest)} at ${clock(s.latest)}. Sign in again to avoid an interruption.`;
+    case "overdue": return `Claude Code's sign-in reached its end date on ${dayDate(s.latest)} and could stop working at any moment. Sign in again now.`;
+    default: return "";
+  }
+}
+
+function signInNote() {
+  const s = S.signIn || {};
+  switch (s.state) {
+    case "out": return "Claude Code is signed out.";
+    case "nodate": return s.hasDate
+      ? "Claude Code is signed in. It reports no end date for this kind of sign-in, so there's nothing to warn you about ahead of time."
+      : "Claude Code is signed in, but this version doesn't say until when. Update it to 2.1.318 or later to get a warning ahead of time.";
+    case "ok": return `Claude Code is signed in. That ends between ${dayDate(s.earliest)} and ${dayDate(s.latest)}. Using it doesn't extend that, but signing in again does.`;
+    case "soon": case "anytime": case "overdue": return signInWarning();
+    default: return "Claude Code hasn't been asked about its sign-in yet.";
+  }
+}
+
+function startSignIn(button, onError) {
+  button.disabled = true;
+  api("/api/login", {}).catch((e) => { onError(e.message); button.disabled = false; });
+}
+
 function renderChrome() {
   const c = S.check;
   $("freshness").textContent = c.running ? "Checking..." : c.lastGood ? `Updated ${ago(c.lastGood)}` : "";
@@ -780,13 +820,17 @@ function renderChrome() {
   let msg = "";
   if (!c.claude && c.error) msg = `${c.error}. Install it from claude.com/claude-code, or set its location in Settings. Past readings stay available.`;
   else if (c.error) msg = c.lastGood ? `The last usage check failed, so these figures are from ${ago(c.lastGood)}. ${c.error}` : `Usage check failed: ${c.error}`;
+  // A real problem comes first; an ending sign-in is only a warning.
+  const warning = msg ? "" : signInWarning();
+  if (warning) msg = warning;
   if (c.signingIn) msg = "Finish signing in in the window that opened. Usage is checked again as soon as it closes.";
   $("alert-text").textContent = msg;
   const login = $("login-btn");
-  login.hidden = !(c.claude && (c.signedOut || c.noPlan || c.signingIn));
+  login.hidden = !(c.claude && (c.signedOut || c.noPlan || c.signingIn || warning));
   login.disabled = c.signingIn;
-  login.textContent = c.signingIn ? "Signing in..." : "Sign in to Claude";
-  box.classList.toggle("info", c.signingIn);
+  login.textContent = c.signingIn ? "Signing in..." : warning ? "Sign in again" : "Sign in to Claude";
+  box.classList.toggle("info", c.signingIn || (!!warning && S.signIn.state === "soon"));
+  box.classList.toggle("warn", !c.signingIn && !!warning && S.signIn.state !== "soon");
   box.hidden = !msg;
   const wk = S.limits.week;
   const warn = $("chat-warn");
@@ -810,10 +854,14 @@ function renderMini() {
   else if (f.status === "safe") t = `Should finish around ${pct(f.finalLikely)}.`;
   else if (f.status === "exhausted") t = "Used up.";
   else if (f.status === "early") t = "New week, too early to forecast.";
-  $("mini-text").textContent = `${t} Resets ${whenExact(f.windowEnd)}.`;
+  const si = S.signIn || {};
+  $("mini-text").textContent = si.state === "out"
+    ? `Claude Code is signed out${S.check.lastGood ? `, so this is from ${ago(S.check.lastGood)}` : ""}.`
+    : `${t} Resets ${whenExact(f.windowEnd)}.`;
   const se = S.limits.session;
   const lines = scopedList().map((s) => `${s.name} ${pct(s.forecast.pct)}`);
   if (se) lines.push(`5-hour session ${pct(se.pct)}${se.resetsAt ? `, resets ${clock(se.resetsAt)}` : ""}`);
+  if (["soon", "anytime", "overdue"].includes(si.state)) lines.push(`Sign-in ends by ${dayDate(si.latest)}`);
   $("mini-session").textContent = lines.join(". ");
 }
 
@@ -1209,13 +1257,7 @@ function wire() {
     $("freshness").textContent = "Checking...";
     api("/api/refresh", {}).catch(() => {});
   });
-  $("login-btn").addEventListener("click", () => {
-    $("login-btn").disabled = true;
-    api("/api/login", {}).catch((e) => {
-      $("alert-text").textContent = e.message;
-      $("login-btn").disabled = false;
-    });
-  });
+  $("login-btn").addEventListener("click", () => startSignIn($("login-btn"), (m) => { $("alert-text").textContent = m; }));
   $("compact-btn").addEventListener("click", () => setCompact(true));
   $("hide-btn").addEventListener("click", () => api("/api/window", { hide: true }).catch(() => {}));
   $("mini-expand").addEventListener("click", () => setCompact(false));

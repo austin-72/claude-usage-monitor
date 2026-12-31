@@ -68,6 +68,7 @@ type TranscriptIndex struct {
 	events  []TokenEvent
 	cwds    map[string]int64
 	lastMod int64
+	onScan  func() // lets a test stand in for a slow read
 }
 
 func newTranscriptIndex(root string) *TranscriptIndex {
@@ -82,6 +83,9 @@ func newTranscriptIndex(root string) *TranscriptIndex {
 
 // Scan picks up whatever has been written since the last scan.
 func (x *TranscriptIndex) Scan(now time.Time) {
+	if x.onScan != nil {
+		x.onScan()
+	}
 	cutoff := now.Add(-x.maxAge).Unix()
 	var todo []string
 	_ = filepath.WalkDir(x.root, func(p string, d fs.DirEntry, err error) error {

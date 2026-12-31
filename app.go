@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.2.0"
+const appVersion = "1.3.0"
 
 // App ties the pieces together.
 type App struct {
@@ -42,6 +42,14 @@ type App struct {
 	nextCheck  int64
 	alerts     alertState
 	refreshCh  chan struct{}
+	indexed    bool // the first read of Claude Code's history has finished
+
+	// Claude Code's own login, from signin.go.
+	signIn      authStatus
+	signInAt    int64
+	signInErr   string
+	outSeen     int // times in a row Claude Code has said it is signed out
+	signInAlert signInAlertState
 
 	stateMu    sync.Mutex
 	stateCache *State
@@ -80,6 +88,7 @@ func newApp(demo string) (*App, error) {
 	}
 	a.cfg.sanitize()
 	_ = readJSON(filepath.Join(dir, "alerts.json"), &a.alerts)
+	_ = readJSON(filepath.Join(dir, "signin-alert.json"), &a.signInAlert)
 	a.samples = openSampleStore(filepath.Join(dir, "samples.jsonl"))
 	a.index = newTranscriptIndex(filepath.Join(claudeConfigDir(), "projects"))
 	a.chats = newChatManager(filepath.Join(dir, "chats"), a.hub.Publish, a.findClaude, a.afterChatTurn)
@@ -185,10 +194,23 @@ func (a *App) invalidate() {
 func (a *App) loop(ctx context.Context) {
 	if a.demo {
 		a.publishTray()
+		a.fireSignInAlert()
 		return
 	}
-	a.index.Scan(a.now())
-	a.invalidate()
+	// The first read of a long history can take minutes, so it runs beside the
+	// checks instead of holding them up.
+	go func() {
+		start := time.Now()
+		a.index.Scan(a.now())
+		a.mu.Lock()
+		a.indexed = true
+		a.mu.Unlock()
+		if d := time.Since(start); d > 5*time.Second {
+			logf("read Claude Code's history in %s", d.Round(time.Second))
+		}
+		a.invalidate()
+	}()
+	a.checkSignIn(ctx)
 	a.check(ctx)
 	scan := time.NewTicker(45 * time.Second)
 	defer scan.Stop()
@@ -202,9 +224,15 @@ func (a *App) loop(ctx context.Context) {
 			a.mu.Lock()
 			a.guardOff = false // a manual refresh is an explicit retry
 			a.mu.Unlock()
-			a.index.Scan(a.now())
+			if a.isIndexed() {
+				a.index.Scan(a.now())
+			}
 			a.check(ctx)
+			a.checkSignIn(ctx)
 		case <-scan.C:
+			if !a.isIndexed() {
+				continue
+			}
 			before := a.index.LastActivity()
 			a.index.Scan(a.now())
 			if a.index.LastActivity() != before {
@@ -214,8 +242,17 @@ func (a *App) loop(ctx context.Context) {
 			if a.dueForCheck() {
 				a.check(ctx)
 			}
+			if a.signInDue() {
+				a.checkSignIn(ctx)
+			}
 		}
 	}
+}
+
+func (a *App) isIndexed() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.indexed
 }
 
 func (a *App) checkInterval() time.Duration {
@@ -271,13 +308,31 @@ func (a *App) check(ctx context.Context) {
 	// A failed check is often just a lost login. Ask Claude Code, so the
 	// window can offer to sign in instead of showing a bare error.
 	signedOut := false
+	var st *authStatus
 	if err != nil && !errors.Is(err, errPollGuard) {
-		if in, e := authLoggedIn(ctx, claude); e == nil && !in {
-			signedOut = true
+		if s, e := readAuthStatus(ctx, claude); e == nil {
+			st = &s
+			// Past its end date Claude Code can still call itself signed in, so
+			// having no plan to read is what shows that the login has ended.
+			signedOut = !s.LoggedIn || (s.expired(a.now().Unix()) && errors.Is(err, errNoPlanData))
 		}
 	}
 
 	a.mu.Lock()
+	if st != nil {
+		a.signIn, a.signInAt = *st, a.now().Unix()
+	}
+	if signedOut {
+		if !a.signedOut {
+			logf("Claude Code is signed out")
+		}
+		a.outSeen++
+	} else {
+		if a.signedOut {
+			logf("Claude Code is signed in again")
+		}
+		a.outSeen = 0
+	}
 	a.signedOut = signedOut
 	a.checking = false
 	a.lastCheck = a.now().Unix()
@@ -311,9 +366,12 @@ func (a *App) check(ctx context.Context) {
 	}
 	a.invalidate()
 	a.publishTray()
-	if v != nil {
+	// Until the history is read, the forecast doesn't know this person's usual
+	// hours. Usage alerts wait for it and go out with the next check.
+	if v != nil && a.isIndexed() {
 		a.fireAlerts(v)
 	}
+	a.fireSignInAlert()
 }
 
 // fireAlerts sends each kind of notification at most once per window.
@@ -450,6 +508,18 @@ func (a *App) publishTray() {
 			status = g.Status // the icon takes the colour of whichever limit is hit first
 		}
 	}
+	switch v := s.SignIn; v.State {
+	case "out":
+		// The last percentage is stale now, and this matters more.
+		if pct >= 0 {
+			tip = fmt.Sprintf("Claude Code is signed out\nLast reading: weekly usage %d%%", pct)
+		} else {
+			tip = "Claude Code is signed out"
+		}
+		status = "signedout"
+	case "soon", "anytime", "overdue":
+		tip += "\nClaude Code sign-in ends by " + time.Unix(v.Latest, 0).Format("Mon, Jan 2")
+	}
 	setTrayStatus(pct, status, tip)
 }
 
@@ -468,6 +538,8 @@ type State struct {
 	Config    Config           `json:"config"`
 	Check     Check            `json:"check"`
 	Schedule  Schedule         `json:"schedule"`
+	SignIn    SignInView       `json:"signIn"`
+	Indexing  bool             `json:"indexing"` // still reading Claude Code's history
 	Autostart bool             `json:"autostart"`
 	Projects  []string         `json:"projects"`
 	Home      string           `json:"home"`
@@ -589,6 +661,8 @@ func (a *App) buildState() *State {
 		Limits:    Limits{Scoped: []NamedLimit{}},
 		Projects:  a.index.RecentProjects(12),
 		Autostart: autostartEnabled(),
+		SignIn:    a.signInView(),
+		Indexing:  !a.demo && !a.isIndexed(),
 	}
 	if abs64(end.Unix()-configured.Unix()) > 1800 {
 		s.Schedule.Differs = true

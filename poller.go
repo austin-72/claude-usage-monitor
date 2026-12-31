@@ -401,31 +401,3 @@ func firstLines(s string, n int) string {
 	}
 	return strings.Join(parts, " ")
 }
-
-// authLoggedIn asks Claude Code whether it has a saved login. This reads local
-// state only and starts no session. Claude Code may exit non-zero when signed
-// out, so the JSON on stdout decides, not the exit code.
-func authLoggedIn(ctx context.Context, claude string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.Command(claude, "auth", "status", "--json")
-	cmd.Dir = checkDir()
-	hideWindow(cmd)
-	stop := context.AfterFunc(ctx, func() { killTree(cmd) })
-	defer stop()
-	out, runErr := cmd.Output()
-	return parseAuthStatus(out, runErr)
-}
-
-func parseAuthStatus(out []byte, runErr error) (bool, error) {
-	var s struct {
-		LoggedIn *bool `json:"loggedIn"`
-	}
-	if json.Unmarshal(out, &s) != nil || s.LoggedIn == nil {
-		if runErr != nil {
-			return false, runErr
-		}
-		return false, errors.New("unreadable auth status")
-	}
-	return *s.LoggedIn, nil
-}

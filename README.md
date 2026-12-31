@@ -22,7 +22,8 @@ Closing or minimizing the window, or pressing **Hide to tray**, keeps the monito
 - **Statistics:** points per day, hour-of-week heatmap, split by model, project and conversation, and past weeks. Export to CSV.
 - **Every meter Claude Code reports:** weekly, 5-hour session, per-model weekly limits and extra usage.
 - **Chat:** real Claude Code in any folder, with model, effort and permission choices, Allow/Deny prompts, Stop, slash commands and saved conversations. While Claude works you can keep typing: Enter queues a message for when the reply ends, Ctrl+Enter sends it now so Claude reads it at its next step.
-- **Notifications:** usage thresholds, on course to run out, session nearly full, and week reset.
+- **Sign-in warnings:** Claude Code's sign-in ends on a set date, and using it doesn't extend that. The monitor warns you ahead of time (7 days by default), again when it could stop at any moment, and right away if Claude Code is signed out. A button opens Claude Code's own sign-in.
+- **Notifications:** usage thresholds, on course to run out, session nearly full, week reset, and Claude Code signing out.
 - **Tray and small meter:** a live percentage in the tray and a small always-on-top window.
 - **Start with Windows:** off until you turn it on in Settings.
 
@@ -50,13 +51,14 @@ If Claude Code ever reports model activity or spending during a check, the monit
 
 Only the chat box sends anything to a model, and only when you press Send, Queue or Send now.
 
-The monitor never reads your Claude sign-in tokens. Statistics read only token counts from Claude Code's history in `%USERPROFILE%\.claude\projects`. Your readings and chats stay in `%LOCALAPPDATA%\ClaudeUsageMonitor`.
+The monitor never reads your Claude sign-in tokens. It learns when your sign-in ends from `claude auth status`, which gives the date and no tokens. Statistics read only token counts from Claude Code's history in `%USERPROFILE%\.claude\projects`. Your readings and chats stay in `%LOCALAPPDATA%\ClaudeUsageMonitor`.
 
 ## What to expect from the numbers
 
 - Percentages come from Claude Code and include use on claude.ai and other devices.
 - Token, model and project figures only cover Claude Code on this PC. Their split in points is an estimate.
 - The reset time Claude Code reports overrides the Saturday 4 PM schedule. If they differ, Settings says so.
+- Claude Code gives the end of its sign-in as a three-day range, so warnings name both dates. This needs Claude Code 2.1.318 or later.
 - `get_usage` is marked experimental by Anthropic and could change. `/usage` is the fallback. If both change, the app shows the last reading and says so.
 
 ## Build from source
@@ -67,6 +69,6 @@ Requires Go 1.24+ and Python 3 with Pillow.
 bash build.sh
 ```
 
-Tests: `go test .` Preview with invented data: `ClaudeUsageMonitor.exe --demo=over` (or `safe`, `tight`, `out`, `new`).
+Tests: `go test .` Preview with invented data: `ClaudeUsageMonitor.exe --demo=over` (or `safe`, `tight`, `out`, `new`, `signin`, `signedout`). The demo keeps its data in its own folder.
 
 Libraries in `third_party/`: go-webview2, go-winloader, and golang.org/x/sys, each under its own license. Fonts: Bricolage Grotesque and Instrument Sans, under the SIL Open Font License.

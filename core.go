@@ -20,6 +20,8 @@ type Config struct {
 	AlertForecast  bool   `json:"alertForecast"`
 	AlertSession   bool   `json:"alertSession"`
 	AlertReset     bool   `json:"alertReset"`
+	AlertSignIn    bool   `json:"alertSignIn"`    // before Claude Code signs out, and when it has
+	SignInWarnDays int    `json:"signInWarnDays"` // days before the earliest possible sign-out
 	PollActiveMin  int    `json:"pollActiveMin"`
 	PollIdleMin    int    `json:"pollIdleMin"`
 	ClaudePath     string `json:"claudePath"`
@@ -58,6 +60,8 @@ func defaultConfig() Config {
 		AlertForecast:  true,
 		AlertSession:   true,
 		AlertReset:     true,
+		AlertSignIn:    true,
+		SignInWarnDays: 7,
 		PollActiveMin:  1,
 		PollIdleMin:    1,
 		Theme:          "system",
@@ -83,6 +87,12 @@ func (c *Config) sanitize() {
 	}
 	if c.PollIdleMin < c.PollActiveMin {
 		c.PollIdleMin = c.PollActiveMin
+	}
+	if c.SignInWarnDays < 1 {
+		c.SignInWarnDays = 1
+	}
+	if c.SignInWarnDays > 14 {
+		c.SignInWarnDays = 14
 	}
 	if c.Theme != "light" && c.Theme != "dark" {
 		c.Theme = "system"

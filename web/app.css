@@ -149,6 +149,7 @@ body:has(.demo-banner:not([hidden])) .shell { height: calc(100% - 28px); }
   border-radius: 0 6px 6px 0; font-size: 14px;
 }
 .alert.info { border-left-color: var(--accent); }
+.alert.warn { border-left-color: var(--warning); }
 .alert:not([hidden]) { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .alert #alert-text { flex: 1 1 20em; }
 .alert #login-btn { flex: none; }

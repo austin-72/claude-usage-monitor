@@ -76,6 +76,8 @@ const (
 	wmRButtonUp  = 0x0205
 	wmNull       = 0x0000
 
+	ninBalloonUserClick = 0x0405 // a notification was clicked
+
 	swHide    = 0
 	swShow    = 5
 	swRestore = 9
@@ -575,7 +577,7 @@ func trayProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch {
 	case msg == wmTray:
 		switch lp & 0xFFFF {
-		case wmLButtonUp:
+		case wmLButtonUp, ninBalloonUserClick:
 			uiShow()
 		case wmRButtonUp:
 			showTrayMenu(hwnd)
@@ -713,9 +715,20 @@ func removeTray() {
 // notify shows a Windows notification from the tray icon.
 func notify(title, body string) {
 	logf("notify: %s: %s", title, body)
+	// Notifications belong to the tray icon, which may still be on its way when
+	// the program has only just started.
+	ready := func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return ui.trayAdded
+	}
+	for i := 0; i < 50 && !ready(); i++ {
+		time.Sleep(200 * time.Millisecond)
+	}
 	ui.mu.Lock()
 	defer ui.mu.Unlock()
 	if !ui.trayAdded {
+		logf("notification not shown: there is no tray icon")
 		return
 	}
 	n := ui.nid
@@ -725,7 +738,9 @@ func notify(title, body string) {
 	n.szInfoTitle = [64]uint16{}
 	copyU16(n.szInfo[:], body)
 	copyU16(n.szInfoTitle[:], title)
-	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&n)))
+	if r, _, err := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&n))); r == 0 {
+		logf("notification not shown: %v", err)
+	}
 }
 
 // showConsole gives a child its own visible console window, for commands the
